@@ -1,0 +1,56 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Environment variables & secrets
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Testing & type checking caches
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
+# Playwright / Browser artifacts
+playwright-report/
+test-results/
+.playwright/
+traces/
+screenshots/
+*.har
+
+# Build / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Logs & local databases
+*.log
+logs/
+*.sqlite
+*.sqlite3
+*.db
+
+# IDE & OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
