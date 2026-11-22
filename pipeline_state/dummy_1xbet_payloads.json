@@ -1,0 +1,199 @@
+{
+  "games1x2_feed_sample": {
+    "success": true,
+    "data": {
+      "games": [
+        {
+          "id": 549201101,
+          "constId": 9900112233,
+          "kind": 3,
+          "startTs": 1763740800,
+          "gameTypeName": "",
+          "homeAwayFlag": false,
+          "eventsCount": 1245,
+          "sport": { "id": 1, "name": "Football" },
+          "liga": { "id": 88637, "name": "England. Premier League", "countryName": "England" },
+          "opponent1": { "id": 1001, "fullName": "Arsenal" },
+          "opponent2": { "id": 1002, "fullName": "Chelsea" },
+          "matchInfo": {
+            "weather": {
+              "temperature": "14°C",
+              "description": "Partly cloudy",
+              "precipitationProb": 20
+            }
+          }
+        },
+        {
+          "id": 549201102,
+          "constId": 9900112244,
+          "kind": 3,
+          "startTs": 1763744400,
+          "gameTypeName": "",
+          "homeAwayFlag": false,
+          "eventsCount": 310,
+          "sport": { "id": 1, "name": "Football" },
+          "liga": { "id": 11205, "name": "Algeria. Ligue 1", "countryName": "Algeria" },
+          "opponent1": { "id": 2001, "fullName": "MC Alger" },
+          "opponent2": { "id": 2002, "fullName": "CR Belouizdad" },
+          "matchInfo": {}
+        },
+        {
+          "id": 549201999,
+          "constId": 9900119999,
+          "kind": 1,
+          "startTs": 1763730000,
+          "gameTypeName": "",
+          "homeAwayFlag": false,
+          "eventsCount": 42,
+          "sport": { "id": 1, "name": "Football" },
+          "liga": { "id": 99999, "name": "Short Football 4x4", "countryName": "World" },
+          "opponent1": { "id": 9001, "fullName": "Madrid +" },
+          "opponent2": { "id": 9002, "fullName": "Barcelona +" },
+          "matchInfo": {
+            "matchFormat": "2x10"
+          }
+        }
+      ]
+    }
+  },
+  "game_events_balanced_sample": {
+    "success": true,
+    "data": {
+      "id": 549201101,
+      "constId": 9900112233,
+      "kind": 3,
+      "startTs": 1763740800,
+      "eventsCount": 1245,
+      "matchInfo": {
+        "weather": {
+          "temperature": "14°C",
+          "description": "Partly cloudy",
+          "precipitationProb": 20
+        }
+      },
+      "scores": {
+        "scoreOpp1": 0,
+        "scoreOpp2": 0,
+        "matchMinute": null,
+        "tabloStats": null
+      },
+      "eventGroups": [
+        {
+          "groupId": 1,
+          "name": "1X2",
+          "events": [
+            { "type": 1, "coef": 1.85, "blocked": false },
+            { "type": 2, "coef": 3.60, "blocked": false },
+            { "type": 3, "coef": 4.20, "blocked": false }
+          ]
+        },
+        {
+          "groupId": 8,
+          "name": "Double Chance",
+          "events": [
+            { "type": 4, "coef": 1.24, "blocked": false },
+            { "type": 5, "coef": 1.29, "blocked": false },
+            { "type": 6, "coef": 1.98, "blocked": false }
+          ]
+        },
+        {
+          "groupId": 2,
+          "name": "Handicap",
+          "events": [
+            { "type": 7, "coef": 1.38, "blocked": false },
+            { "type": 8, "coef": 3.05, "blocked": false },
+            { "type": 7, "parameter": -1.0, "coef": 2.48, "blocked": false },
+            { "type": 8, "parameter": 1.0, "coef": 1.54, "blocked": false },
+            { "type": 7, "parameter": -1.5, "coef": 3.20, "blocked": false },
+            { "type": 8, "parameter": 1.5, "coef": 1.35, "blocked": false },
+            { "type": 7, "parameter": -2.0, "coef": 5.50, "blocked": true },
+            { "type": 8, "parameter": 2.0, "coef": 1.14, "blocked": false }
+          ]
+        },
+        {
+          "groupId": 2854,
+          "name": "Asian Handicap",
+          "events": [
+            { "type": 3829, "parameter": -0.25, "coef": 1.61, "blocked": false },
+            { "type": 3830, "parameter": 0.25, "coef": 2.32, "blocked": false },
+            { "type": 3829, "parameter": -0.75, "coef": 2.12, "blocked": false },
+            { "type": 3830, "parameter": 0.75, "coef": 1.73, "blocked": false },
+            { "type": 3829, "parameter": -1.25, "coef": 2.84, "blocked": false },
+            { "type": 3830, "parameter": 1.25, "coef": 1.43, "blocked": false }
+          ]
+        },
+        {
+          "groupId": 17,
+          "name": "Total",
+          "events": [
+            { "type": 9, "parameter": 2.5, "coef": 1.88, "blocked": false },
+            { "type": 10, "parameter": 2.5, "coef": 1.92, "blocked": false }
+          ]
+        }
+      ]
+    }
+  },
+  "game_events_skewed_sample": {
+    "success": true,
+    "data": {
+      "id": 549201102,
+      "constId": 9900112244,
+      "kind": 1,
+      "startTs": 1763744400,
+      "eventsCount": 310,
+      "scores": {
+        "scoreOpp1": 1,
+        "scoreOpp2": 0,
+        "matchMinute": 20,
+        "tabloStats": {
+          "attacks": { "home": 28, "away": 19 },
+          "dangerousAttacks": { "home": 14, "away": 8 },
+          "possession": { "home": 56, "away": 44 },
+          "shotsOnTarget": { "home": 3, "away": 1 },
+          "redCards": { "home": 0, "away": 0 },
+          "corners": { "home": 3, "away": 1 }
+        }
+      },
+      "eventGroups": [
+        {
+          "groupId": 1,
+          "name": "1X2",
+          "events": [
+            { "type": 1, "coef": 1.32, "blocked": false },
+            { "type": 2, "coef": 4.80, "blocked": false },
+            { "type": 3, "coef": 9.50, "blocked": false }
+          ]
+        },
+        {
+          "groupId": 8,
+          "name": "Double Chance",
+          "events": [
+            { "type": 4, "coef": 1.05, "blocked": false },
+            { "type": 5, "coef": 1.16, "blocked": false },
+            { "type": 6, "coef": 3.25, "blocked": false }
+          ]
+        },
+        {
+          "groupId": 2,
+          "name": "Handicap",
+          "events": [
+            { "type": 7, "parameter": -1.0, "coef": 1.61, "blocked": false },
+            { "type": 8, "parameter": 1.0, "coef": 2.02, "blocked": false },
+            { "type": 7, "parameter": -1.5, "coef": 2.38, "blocked": false },
+            { "type": 8, "parameter": 1.5, "coef": 1.48, "blocked": false }
+          ]
+        },
+        {
+          "groupId": 2854,
+          "name": "Asian Handicap",
+          "events": [
+            { "type": 3829, "parameter": -0.75, "coef": 1.42, "blocked": false },
+            { "type": 3830, "parameter": 0.75, "coef": 2.55, "blocked": false },
+            { "type": 3829, "parameter": -1.25, "coef": 1.98, "blocked": false },
+            { "type": 3830, "parameter": 1.25, "coef": 1.63, "blocked": false }
+          ]
+        }
+      ]
+    }
+  }
+}

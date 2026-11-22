@@ -1,0 +1,337 @@
+"""
+Unit tests for `src/scraper/parser.py`, `src/rules/base.py`, and `src/workers/*`.
+"""
+
+from __future__ import annotations
+
+import json
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from src.config import AppConfig
+from src.db.repository import InMemoryRepository, SupabaseRepository
+from src.rules.base import settle_asian_handicap_outcome
+from src.scraper.parser import (
+    extract_all_handicap_candidates,
+    extract_live_score_and_minute,
+    is_valid_football_match,
+    parse_game_events_snapshot,
+    parse_match_discovery,
+    unwrap_games_feed,
+)
+from src.scraper.session import OneXBetSessionManager
+from src.workers.ft_settlement_worker import FTSettlementWorker
+from src.workers.prematch_scanner import PrematchScannerWorker
+
+
+class DummySession:
+    """Stub session for testing workers without network calls."""
+
+    def __init__(self, payloads: dict) -> None:
+        self.payloads = payloads
+
+
+class TestParserAndWorkers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        sample_path = (
+            Path(__file__).resolve().parent.parent
+            / "pipeline_state"
+            / "dummy_1xbet_payloads.json"
+        )
+        cls.samples = json.loads(sample_path.read_text(encoding="utf-8"))
+        cls.config = AppConfig()
+
+    def test_match_filtering_rules(self) -> None:
+        """Verify the 6 mandatory filtering criteria in Section 3.B."""
+        games = self.samples["games1x2_feed_sample"]["data"]["games"]
+        self.assertTrue(is_valid_football_match(games[0]))  # Premier League
+        self.assertTrue(is_valid_football_match(games[1]))  # Algeria Ligue 1
+        self.assertFalse(is_valid_football_match(games[2]))  # Short Football 4x4 + matchFormat 2x10 + " +"
+
+        # Additional individual filter rejections
+        base_valid = dict(games[0])
+        self.assertFalse(is_valid_football_match({**base_valid, "gameTypeName": "Accumulator Outcomes"}))
+        self.assertFalse(is_valid_football_match({**base_valid, "homeAwayFlag": True}))
+        self.assertFalse(is_valid_football_match({**base_valid, "sport": {"id": 2}}))
+
+    def test_balanced_market_parsing_and_synthetic_05(self) -> None:
+        """
+        Verify:
+        - Default parameter 0.0 when 'parameter' key is missing in groupId 2
+        - Rejection of 'blocked': true (-2.0 line)
+        - Synthesis of +/- 0.5 from 1X2 (groupId 1) and Double Chance (groupId 8)
+        - Selection of 3 rows centered on main_balanced_line (-0.75, -0.50, -0.25)
+        - 'balanced' label on -0.50 (odds_diff=0.13 <= 0.25 and margin=4.56% <= 7.0%)
+        """
+        payload = self.samples["game_events_balanced_sample"]
+        candidates = extract_all_handicap_candidates(payload, config=self.config)
+        lines = [c.handicap_line for c in candidates]
+
+        # -2.0 must be excluded because blocked=True; 0.0 and +/-0.5 must be present
+        self.assertNotIn(-2.0, lines)
+        self.assertIn(0.0, lines)
+        self.assertIn(-0.5, lines)
+        self.assertIn(0.5, lines)
+
+        rows, meta = parse_game_events_snapshot(
+            payload,
+            const_id=9900112233,
+            checkpoint_tag="PRE_1H",
+            phase="pre_match",
+            config=self.config,
+        )
+        self.assertEqual(len(rows), 3)
+        self.assertEqual([r["handicap_line"] for r in rows], [-0.75, -0.50, -0.25])
+
+        main_row = next(r for r in rows if r["is_main_balanced"])
+        self.assertEqual(main_row["handicap_line"], -0.50)
+        self.assertEqual(main_row["market_source"], "synthetic_0.5")
+        self.assertEqual(main_row["market_balance_label"], "balanced")
+        self.assertAlmostEqual(main_row["odds_diff"], 0.13, places=4)
+        self.assertAlmostEqual(main_row["margin_pct"], 4.56, places=2)
+        self.assertAlmostEqual(main_row["prob_home_novig"], 0.5170, places=4)
+        self.assertEqual(meta["events_count"], 1245)
+
+    def test_skewed_live_market_parsing_and_tablostats(self) -> None:
+        """
+        Verify skewed labeling when odds_diff > 0.25 or margin_pct > 7.0%,
+        and verify live tabloStats metadata extraction.
+        """
+        payload = self.samples["game_events_skewed_sample"]
+        rows, meta = parse_game_events_snapshot(
+            payload,
+            const_id=9900112244,
+            checkpoint_tag="LIVE_M20",
+            phase="live",
+            config=self.config,
+        )
+        self.assertEqual(len(rows), 3)
+        main_row = next(r for r in rows if r["is_main_balanced"])
+        self.assertEqual(main_row["handicap_line"], -1.25)
+        self.assertEqual(main_row["market_balance_label"], "skewed")
+        self.assertEqual(main_row["score_home"], 1)
+        self.assertEqual(main_row["score_away"], 0)
+        self.assertEqual(main_row["match_minute"], 20)
+        self.assertIsNotNone(main_row["live_stats"])
+        self.assertIn("tabloStats", main_row["live_stats"])
+        self.assertEqual(meta["score_home"], 1)
+
+    def test_prematch_scanner_and_ft_settlement_workers(self) -> None:
+        """Verify PrematchScanner enforces >=300m lead time & upserts valid matches, and FTSettlement resolves scores."""
+        repo = InMemoryRepository()
+        scanner = PrematchScannerWorker(
+            config=self.config,
+            session=DummySession(self.samples),  # type: ignore[arg-type]
+            repository=repo,
+        )
+        # If now is only 60 minutes before kickoff (1763744400), new matches (< 300m) are skipped
+        too_close_now = datetime.fromtimestamp(1763744400, tz=timezone.utc) - timedelta(minutes=60)
+        skipped = scanner.process_feed_payload(self.samples["games1x2_feed_sample"], now=too_close_now)
+        self.assertEqual(len(skipped), 0)
+
+        # If now is 6 hours (360 minutes >= 300m) before kickoff, both valid matches are registered
+        valid_lead_now = datetime.fromtimestamp(1763744400, tz=timezone.utc) - timedelta(minutes=360)
+        upserted = scanner.process_feed_payload(self.samples["games1x2_feed_sample"], now=valid_lead_now)
+        self.assertEqual(len(upserted), 2)
+
+        # Move both matches to awaiting_ft
+        repo.update_match_state(
+            9900112233,
+            status="awaiting_ft",
+            tracking_state={"last_score_home": 1, "last_score_away": 1},
+        )
+        repo.update_match_state(
+            9900112244,
+            status="awaiting_ft",
+            tracking_state={"last_score_home": 1, "last_score_away": 0},
+        )
+
+        # Mock external scoreboard API returning Arsenal vs Chelsea (2-1), but missing Algeria Ligue 1
+        def mock_external_fetcher(_date_str: str):
+            return [
+                {
+                    "home_team": "Arsenal FC",
+                    "away_team": "Chelsea FC",
+                    "kickoff_ts": repo.get_match(9900112233)["kickoff_ts"],
+                    "score_home": 2,
+                    "score_away": 1,
+                }
+            ]
+
+        settler = FTSettlementWorker(
+            config=self.config,
+            repository=repo,
+            external_fetcher=mock_external_fetcher,
+        )
+        future_time = datetime.fromtimestamp(1763744400, tz=timezone.utc) + timedelta(minutes=150)
+        settled = settler.settle_awaiting_matches(now=future_time)
+        self.assertEqual(settled, 2)
+
+        m1 = repo.get_match(9900112233)
+        self.assertEqual(m1["status"], "finished")
+        self.assertEqual(m1["final_score_home"], 2)
+        self.assertEqual(m1["final_score_away"], 1)
+        self.assertEqual(m1["score_source"], "external_api")
+
+        m2 = repo.get_match(9900112244)
+        self.assertEqual(m2["status"], "finished")
+        self.assertEqual(m2["final_score_home"], 1)
+        self.assertEqual(m2["final_score_away"], 0)
+        self.assertEqual(m2["score_source"], "1xbet_fallback")
+
+    def test_asian_handicap_settlement_outcomes(self) -> None:
+        """Verify Phase 2 Asian Handicap outcome calculations."""
+        self.assertEqual(settle_asian_handicap_outcome("home", -0.5, 2, 1), "win")
+        self.assertEqual(settle_asian_handicap_outcome("home", -0.75, 2, 1), "half_win")
+        self.assertEqual(settle_asian_handicap_outcome("home", -1.0, 2, 1), "push")
+        self.assertEqual(settle_asian_handicap_outcome("home", -1.25, 2, 1), "half_lose")
+        self.assertEqual(settle_asian_handicap_outcome("home", -1.5, 2, 1), "lose")
+        self.assertEqual(settle_asian_handicap_outcome("away", -0.75, 2, 1), "half_lose")
+
+    def test_real_1xbet_v3_cf_and_timer_format(self) -> None:
+        """Verify compatibility with real 1xBet v3 'cf' odds key, top-level list feed, and timer.timeSec."""
+        raw_list_feed = self.samples["games1x2_feed_sample"]["data"]["games"]
+        unwrapped = unwrap_games_feed(raw_list_feed)
+        self.assertEqual(len(unwrapped), 3)
+
+        scores_v3 = {
+            "fullScore": "1-0",
+            "currentPeriodName": "2nd half",
+            "timer": {"timeSec": 2880, "timeRun": True},
+            "fullScoreDetail": {"scoreOpp1": 1, "scoreOpp2": 0},
+        }
+        sh, sa, mm, is_ht = extract_live_score_and_minute(scores_v3)
+        self.assertEqual((sh, sa, mm, is_ht), (1, 0, 48, False))
+
+        v3_event_payload = {
+            "eventsCount": 668,
+            "scores": scores_v3,
+            "eventGroups": [
+                {
+                    "groupId": 1,
+                    "events": [
+                        [{"type": 1, "cf": 2.10}],
+                        [{"type": 2, "cf": 3.40}],
+                        [{"type": 3, "cf": 3.50}],
+                    ],
+                },
+                {
+                    "groupId": 8,
+                    "events": [
+                        [{"type": 4, "cf": 1.30}],
+                        [{"type": 5, "cf": 1.31}],
+                        [{"type": 6, "cf": 1.72}],
+                    ],
+                },
+                {
+                    "groupId": 2854,
+                    "events": [
+                        [{"type": 3829, "parameter": -0.25, "cf": 1.915}],
+                        [{"type": 3830, "parameter": 0.25, "cf": 1.885}],
+                    ],
+                },
+                {
+                    "groupId": 2,
+                    "events": [
+                        [{"type": 7, "cf": 1.58}],
+                        [{"type": 8, "cf": 2.38}],
+                    ],
+                },
+            ],
+        }
+        rows, meta = parse_game_events_snapshot(
+            v3_event_payload,
+            const_id=395382857,
+            checkpoint_tag="LIVE_M50",
+            phase="live",
+            config=self.config,
+        )
+        self.assertEqual(len(rows), 3)
+        self.assertEqual([r["handicap_line"] for r in rows], [-0.5, -0.25, 0.0])
+        main_row = next(r for r in rows if r["is_main_balanced"])
+        self.assertEqual(main_row["handicap_line"], -0.25)
+        self.assertEqual(main_row["market_balance_label"], "balanced")
+        self.assertEqual(meta["match_minute"], 48)
+
+    def test_supabase_repository_postgrest_http_fallback(self) -> None:
+        """Verify SupabaseRepository PostgREST HTTP client builds valid requests via urllib."""
+        repo = SupabaseRepository("https://example.supabase.co", "sb_secret_test_key")
+        repo.client = None  # Force PostgREST HTTP fallback
+
+        captured_requests = []
+
+        class DummyHTTPResponse:
+            status = 200
+
+            def __init__(self, body: str) -> None:
+                self._body = body.encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return False
+
+        def fake_urlopen(req, timeout=20):
+            captured_requests.append(req)
+            return DummyHTTPResponse(json.dumps([{"const_id": 12345, "status": "scheduled"}]))
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = repo.upsert_match({"const_id": 12345, "home_team": "A", "away_team": "B"})
+            self.assertEqual(res["const_id"], 12345)
+            fetched = repo.get_match(12345)
+            self.assertIsNotNone(fetched)
+            listed = repo.list_matches_by_status(["scheduled", "live"])
+            self.assertEqual(len(listed), 1)
+
+        self.assertEqual(len(captured_requests), 3)
+        post_req = captured_requests[0]
+        self.assertEqual(post_req.get_method(), "POST")
+        self.assertIn("/rest/v1/matches?on_conflict=const_id", post_req.full_url)
+        self.assertEqual(post_req.get_header("Apikey"), "sb_secret_test_key")
+        self.assertEqual(post_req.get_header("Authorization"), "Bearer sb_secret_test_key")
+        self.assertIn("resolution=merge-duplicates", post_req.get_header("Prefer"))
+
+    def test_linefeed_vzip_full_schedule_format_and_sorted_champs(self) -> None:
+        """Verify LineFeed/Get1x2_VZip compact item parsing, filtering, and ascending champs URL sorting."""
+        vzip_valid = {
+            "I": 768962741,
+            "CI": 388081722,
+            "SI": 1,
+            "SN": "Football",
+            "LI": 105759,
+            "L": "England. Championship",
+            "CN": "England",
+            "O1": "Burnley",
+            "O2": "Blackburn Rovers",
+            "S": 1795350000,
+            "EC": 1168,
+            "TG": "",
+            "KI": 3,
+            "MIS": [{"K": 9, "V": "+10°C"}, {"K": 21, "V": "Clear"}],
+        }
+        self.assertTrue(is_valid_football_match(vzip_valid))
+        disc = parse_match_discovery(vzip_valid)
+        self.assertEqual(disc["const_id"], 388081722)
+        self.assertEqual(disc["prematch_game_id"], 768962741)
+        self.assertEqual(disc["home_team"], "Burnley")
+        self.assertEqual(disc["away_team"], "Blackburn Rovers")
+        self.assertEqual(disc["weather_summary"]["temperature"], "+10°C")
+
+        # Alternative matches and Duel between Players must be rejected
+        self.assertFalse(is_valid_football_match({**vzip_valid, "TG": "Duel between Players (Goals)"}))
+        self.assertFalse(is_valid_football_match({**vzip_valid, "L": "Italy. Serie A. Alternative Matches"}))
+
+        mgr = OneXBetSessionManager(self.config)
+        batch_url = mgr.build_prematch_vzip_batch_url([109313, 88637, 105759, 96463])
+        self.assertIn("champs=88637,96463,105759,109313", batch_url)
+
+
+if __name__ == "__main__":
+    unittest.main()
