@@ -332,6 +332,83 @@ class TestParserAndWorkers(unittest.TestCase):
         batch_url = mgr.build_prematch_vzip_batch_url([109313, 88637, 105759, 96463])
         self.assertIn("champs=88637,96463,105759,109313", batch_url)
 
+    def test_prematch_scanner_min_events_count_gate_preserves_existing(self) -> None:
+        """Verify MIN_EVENTS_COUNT=200 filters new matches <200 while preserving existing <200 matches."""
+        repo = InMemoryRepository()
+        now_dt = datetime(2026, 11, 24, 8, 0, tzinfo=timezone.utc)
+        ko_ts = int((now_dt + timedelta(hours=7)).timestamp())
+
+        # Existing historical/scheduled match with events_count = 45 (< 200) must remain intact
+        repo.upsert_match(
+            {
+                "const_id": 777001,
+                "prematch_game_id": 111001,
+                "league_id": 10,
+                "league_name": "Regional League",
+                "home_team": "Alpha",
+                "away_team": "Beta",
+                "kickoff_ts": datetime.fromtimestamp(ko_ts, tz=timezone.utc).isoformat(),
+                "events_count": 45,
+                "status": "scheduled",
+                "tracking_state": {"completed_checkpoints": ["PRE_5H"]},
+            }
+        )
+
+        feed = [
+            # 1. Existing match (ec=45 < 200) -> MUST still be updated/preserved
+            {
+                "id": 111001,
+                "constId": 777001,
+                "kind": 3,
+                "startTs": ko_ts,
+                "gameTypeName": "",
+                "homeAwayFlag": False,
+                "eventsCount": 45,
+                "sport": {"id": 1},
+                "liga": {"id": 10, "name": "Regional League"},
+                "opponent1": {"fullName": "Alpha"},
+                "opponent2": {"fullName": "Beta"},
+            },
+            # 2. New match with eventsCount = 199 (< 200) -> MUST be rejected
+            {
+                "id": 111002,
+                "constId": 777002,
+                "kind": 3,
+                "startTs": ko_ts,
+                "gameTypeName": "",
+                "homeAwayFlag": False,
+                "eventsCount": 199,
+                "sport": {"id": 1},
+                "liga": {"id": 11, "name": "Minor Division"},
+                "opponent1": {"fullName": "Gamma"},
+                "opponent2": {"fullName": "Delta"},
+            },
+            # 3. New match with eventsCount = 200 (>= 200) -> MUST be accepted
+            {
+                "id": 111003,
+                "constId": 777003,
+                "kind": 3,
+                "startTs": ko_ts,
+                "gameTypeName": "",
+                "homeAwayFlag": False,
+                "eventsCount": 200,
+                "sport": {"id": 1},
+                "liga": {"id": 12, "name": "Pro League"},
+                "opponent1": {"fullName": "Epsilon"},
+                "opponent2": {"fullName": "Zeta"},
+            },
+        ]
+
+        scanner = PrematchScannerWorker(
+            config=AppConfig(min_events_count=200),
+            session=DummySession({}),  # type: ignore[arg-type]
+            repository=repo,
+        )
+        upserted = scanner.process_feed_payload(feed, now=now_dt)
+        self.assertEqual({m["const_id"] for m in upserted}, {777001, 777003})
+        self.assertIsNone(repo.get_match(777002))
+        self.assertEqual(repo.get_match(777001)["tracking_state"]["completed_checkpoints"], ["PRE_5H"])
+
 
 if __name__ == "__main__":
     unittest.main()
