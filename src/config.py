@@ -39,12 +39,18 @@ class AppConfig:
     language: str = "en"
     max_balanced_odds_diff: float = 0.25
     max_balanced_margin_pct: float = 7.0
-    live_poll_interval_sec: float = 25.0
+    live_poll_interval_sec: float = 22.0
+    prematch_poll_interval_sec: float = 30.0
+    live_feed_vzip_count: int = 500
+    worker_concurrency: int = 8
+    request_jitter_min_sec: float = 0.15
+    request_jitter_max_sec: float = 0.45
     instant_goal_retry_sec: float = 6.0
     instant_goal_max_wait_sec: float = 180.0
     ft_settlement_delay_minutes: int = 130
     fuzzy_match_threshold: float = 75.0
     min_prematch_lead_minutes: int = 300
+    min_events_count: int = 200
 
     @classmethod
     def from_env(cls, env_file: Optional[str | Path] = None) -> "AppConfig":
@@ -76,10 +82,16 @@ class AppConfig:
             language=os.getenv("ONEXBET_LNG", "en"),
             max_balanced_odds_diff=float(os.getenv("MAX_BALANCED_ODDS_DIFF", "0.25")),
             max_balanced_margin_pct=float(os.getenv("MAX_BALANCED_MARGIN_PCT", "7.0")),
-            live_poll_interval_sec=float(os.getenv("LIVE_POLL_INTERVAL_SEC", "25.0")),
+            live_poll_interval_sec=float(os.getenv("LIVE_POLL_INTERVAL_SEC", "22.0")),
+            prematch_poll_interval_sec=float(os.getenv("PREMATCH_POLL_INTERVAL_SEC", "30.0")),
+            live_feed_vzip_count=int(os.getenv("LIVE_FEED_VZIP_COUNT", "500")),
+            worker_concurrency=max(1, int(os.getenv("WORKER_CONCURRENCY", "8"))),
+            request_jitter_min_sec=float(os.getenv("REQUEST_JITTER_MIN_SEC", "0.15")),
+            request_jitter_max_sec=float(os.getenv("REQUEST_JITTER_MAX_SEC", "0.45")),
             instant_goal_retry_sec=float(os.getenv("INSTANT_GOAL_RETRY_SEC", "6.0")),
             instant_goal_max_wait_sec=float(os.getenv("INSTANT_GOAL_MAX_WAIT_SEC", "180.0")),
             ft_settlement_delay_minutes=int(os.getenv("FT_SETTLEMENT_DELAY_MINUTES", "130")),
             fuzzy_match_threshold=float(os.getenv("FUZZY_MATCH_THRESHOLD", "75.0")),
             min_prematch_lead_minutes=int(os.getenv("MIN_PREMATCH_LEAD_MINUTES", "300")),
+            min_events_count=int(os.getenv("MIN_EVENTS_COUNT", "200")),
         )

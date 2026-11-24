@@ -7,9 +7,10 @@ import http.cookiejar
 import json
 import logging
 import random
+import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode
 
 from src.config import AppConfig
@@ -54,6 +55,8 @@ class OneXBetSessionManager:
             "X-Requested-With": "XMLHttpRequest",
         }
         self._lock = asyncio.Lock()
+        self._refresh_lock = asyncio.Lock()
+        self._last_refresh_mono: float = 0.0
 
     # -------------------------------------------------------------------------
     # Endpoint URL Builders (Tahap 1a, 1b, 2a, 2b)
@@ -162,6 +165,54 @@ class OneXBetSessionManager:
             f"{urlencode(params, safe=',')}"
         )
 
+    def build_live_champs_url(self) -> str:
+        """
+        Build URL to fetch all active Live Football Championships (`LiveFeed/GetChampsZip`).
+        NOTE: 1xBet `LiveFeed/*` endpoints reject `gr=1254` with HTTP 406 NotAcceptableException,
+        so `gr` is intentionally omitted here.
+        """
+        params = {
+            "sport": 1,
+            "lng": self.config.language,
+            "country": self.config.country_id,
+        }
+        return f"{self.config.onexbet_domain}/service-api/LiveFeed/GetChampsZip?{urlencode(params)}"
+
+    def build_live_vzip_url(
+        self,
+        count: Optional[int] = None,
+        champ_ids: Optional[List[int]] = None,
+    ) -> str:
+        """
+        Build URL to fetch full Live Football matches via `/service-api/LiveFeed/Get1x2_VZip`.
+        NOTE: `gr` is omitted because `LiveFeed/Get1x2_VZip` returns HTTP 406 if `gr` is passed;
+        if `champ_ids` is provided, IDs are sorted in ascending numerical order.
+        """
+        effective_count = int(count or self.config.live_feed_vzip_count)
+        params: Dict[str, Any] = {
+            "sports": 1,
+            "count": effective_count,
+            "lng": self.config.language,
+            "mode": 4,
+            "country": self.config.country_id,
+            "getEmpty": "true",
+        }
+        if champ_ids:
+            sorted_ids = sorted({int(cid) for cid in champ_ids})
+            params = {
+                "sports": 1,
+                "champs": ",".join(str(cid) for cid in sorted_ids),
+                "count": effective_count,
+                "lng": self.config.language,
+                "mode": 4,
+                "country": self.config.country_id,
+                "getEmpty": "true",
+            }
+        return (
+            f"{self.config.onexbet_domain}/service-api/LiveFeed/Get1x2_VZip?"
+            f"{urlencode(params, safe=',')}"
+        )
+
     # -------------------------------------------------------------------------
     # Session Lifecycle & Request Execution
     # -------------------------------------------------------------------------
@@ -257,11 +308,22 @@ class OneXBetSessionManager:
             await asyncio.sleep(random.uniform(1.5, 3.0))
 
     async def refresh_session(self) -> None:
-        """Close and recreate session (Playwright or urllib CookieJar) when HTTP 403/429 occurs."""
-        logger.warning("Refreshing 1xBet session due to HTTP 403/429 or stale cookies...")
-        await self.close()
-        await asyncio.sleep(random.uniform(1.5, 3.5))
-        await self.start()
+        """
+        Close and recreate session (Playwright or urllib CookieJar) when HTTP 403/429 occurs.
+        Debounced via `_refresh_lock` so concurrent `Semaphore(8)` tasks do not trigger
+        redundant back-to-back session teardowns.
+        """
+        async with self._refresh_lock:
+            now_mono = time.monotonic()
+            if now_mono - self._last_refresh_mono < 5.0 and (
+                self._context is not None or self._urllib_opener is not None
+            ):
+                return
+            logger.warning("Refreshing 1xBet session due to HTTP 403/429 or stale cookies...")
+            await self.close()
+            await asyncio.sleep(random.uniform(1.0, 2.5))
+            await self.start()
+            self._last_refresh_mono = time.monotonic()
 
     async def close(self) -> None:
         """Cleanly shut down Playwright or urllib session resources."""
@@ -282,15 +344,17 @@ class OneXBetSessionManager:
 
     async def fetch_json(self, url: str, max_retries: int = 3) -> Any:
         """
-        Fetch a JSON endpoint using the active Playwright or urllib session with random jitter
-        and automatic session refresh on HTTP 403 / 429.
+        Fetch a JSON endpoint using the active Playwright or urllib session with lightweight
+        jitter (`0.15s - 0.45s` default) and automatic session refresh on HTTP 403 / 429.
         """
         if self._context is None and self._urllib_opener is None:
             await self.start()
 
+        j_min = max(0.0, float(self.config.request_jitter_min_sec))
+        j_max = max(j_min, float(self.config.request_jitter_max_sec))
+
         for attempt in range(1, max_retries + 1):
-            # Rate limiter with random jitter (0.4s - 1.2s)
-            await asyncio.sleep(random.uniform(0.4, 1.2))
+            await asyncio.sleep(random.uniform(j_min, j_max))
             try:
                 if self._context is not None:
                     response = await self._context.request.get(
@@ -316,6 +380,9 @@ class OneXBetSessionManager:
 
                 if status >= 400:
                     raise RuntimeError(f"HTTP {status} returned for {url}")
+
+                if not text_body or not text_body.strip():
+                    return {}
 
                 return json.loads(text_body)
             except Exception as exc:
@@ -437,8 +504,134 @@ class OneXBetSessionManager:
         return await self.fetch_json(self.build_prematch_feed_url(count=count))
 
     async def fetch_live_feed(self, count: Optional[int] = None) -> Any:
-        """Fetch Tahap 1b Live Football Feed JSON."""
+        """Fetch Tahap 1b Live Football Feed JSON (`main-live-feed/v3/games1x2`)."""
         return await self.fetch_json(self.build_live_feed_url(count=count))
+
+    async def fetch_full_live_feed(self, count: Optional[int] = None) -> List[Dict[str, Any]]:
+        """
+        Fetch the complete global 1xBet Live Football Feed across all active championships:
+        1. Concurrently queries `/service-api/LiveFeed/Get1x2_VZip` (`count=500`),
+           `/service-api/main-live-feed/v3/games1x2` (`count=50`), and
+           `/service-api/LiveFeed/GetChampsZip` (`sport=1`).
+        2. If peak-hour volume exceeds `Get1x2_VZip`'s per-call cap so any non-blacklisted
+           live football championship `LI` is missing from the initial VZip payload, fetches
+           the remaining championship batches via `LiveFeed/Get1x2_VZip?champs=...`.
+        3. Merges and deduplicates across `const_id` (`constId` / `mainConstId` / `CI`) and
+           `live_game_id` (`id` / `I`), preserving `constId` from `v3/games1x2` whenever available.
+        """
+        vzip_url = self.build_live_vzip_url(count=count or self.config.live_feed_vzip_count)
+        v3_url = self.build_live_feed_url(count=50)
+        champs_url = self.build_live_champs_url()
+
+        vzip_res, v3_res, champs_res = await asyncio.gather(
+            self.fetch_json(vzip_url, max_retries=2),
+            self.fetch_json(v3_url, max_retries=2),
+            self.fetch_json(champs_url, max_retries=2),
+            return_exceptions=True,
+        )
+
+        vzip_games: List[Dict[str, Any]] = []
+        if not isinstance(vzip_res, BaseException):
+            vzip_games.extend(unwrap_games_feed(vzip_res))
+        else:
+            logger.warning("LiveFeed/Get1x2_VZip fetch warning: %s", vzip_res)
+
+        v3_games: List[Dict[str, Any]] = []
+        if not isinstance(v3_res, BaseException):
+            v3_games.extend(unwrap_games_feed(v3_res))
+        else:
+            logger.warning("main-live-feed/v3/games1x2 fetch warning: %s", v3_res)
+
+        # Check LiveFeed/GetChampsZip for any non-blacklisted championships missed during peak hours
+        if not isinstance(champs_res, BaseException) and isinstance(champs_res, dict):
+            raw_champs = champs_res.get("Value") or []
+            covered_leagues: Set[int] = {
+                int(g["LI"])
+                for g in vzip_games
+                if isinstance(g, dict) and g.get("LI") is not None
+            }
+            missing_champs: List[Dict[str, Any]] = []
+            for ch in raw_champs:
+                if not isinstance(ch, dict) or ch.get("LI") is None:
+                    continue
+                lid = int(ch["LI"])
+                if lid in covered_leagues:
+                    continue
+                lname = str(ch.get("L") or ch.get("LE") or "").lower()
+                if any(kw in lname for kw in BLACKLIST_KEYWORDS):
+                    continue
+                missing_champs.append(ch)
+
+            if missing_champs:
+                batches: List[List[int]] = []
+                cur_ids: List[int] = []
+                cur_gc = 0
+                for ch in missing_champs:
+                    gc = int(ch.get("GC") or 1)
+                    if cur_ids and (cur_gc + gc > 45 or len(cur_ids) >= 15):
+                        batches.append(sorted(set(cur_ids)))
+                        cur_ids = []
+                        cur_gc = 0
+                    cur_ids.append(int(ch["LI"]))
+                    cur_gc += gc
+                if cur_ids:
+                    batches.append(sorted(set(cur_ids)))
+
+                sem = asyncio.Semaphore(4)
+
+                async def _fetch_missing_batch(b_ids: List[int]) -> List[Dict[str, Any]]:
+                    async with sem:
+                        b_url = self.build_live_vzip_url(count=100, champ_ids=b_ids)
+                        try:
+                            payload = await self.fetch_json(b_url, max_retries=2)
+                            return unwrap_games_feed(payload)
+                        except Exception as exc:
+                            logger.debug("Live VZip champ batch warning for %s: %s", b_ids, exc)
+                            return []
+
+                extra_lists = await asyncio.gather(
+                    *(_fetch_missing_batch(b) for b in batches[:20])
+                )
+                for extra in extra_lists:
+                    vzip_games.extend(extra)
+
+        # Deduplicate by `const_id` (when present) and `live_game_id` (`id` / `I`),
+        # prioritizing `v3/games1x2` entries first so explicit `constId` is always retained.
+        by_live_id: Dict[int, Dict[str, Any]] = {}
+        seen_const_ids: Set[int] = set()
+
+        for g in v3_games:
+            raw_gid = g.get("id") or g.get("I")
+            if raw_gid is None:
+                continue
+            gid = int(raw_gid)
+            raw_cid = g.get("constId") or g.get("mainConstId") or g.get("CI")
+            if raw_cid is not None:
+                cid = int(raw_cid)
+                if cid in seen_const_ids:
+                    continue
+                seen_const_ids.add(cid)
+            by_live_id[gid] = g
+
+        for g in vzip_games:
+            raw_gid = g.get("I") or g.get("id")
+            if raw_gid is None:
+                continue
+            gid = int(raw_gid)
+            raw_cid = g.get("CI") or g.get("constId") or g.get("mainConstId")
+            if gid in by_live_id:
+                # Enrich existing v3 item or skip duplicate live_game_id
+                if raw_cid is not None:
+                    seen_const_ids.add(int(raw_cid))
+                continue
+            if raw_cid is not None:
+                cid = int(raw_cid)
+                if cid in seen_const_ids:
+                    continue
+                seen_const_ids.add(cid)
+            by_live_id[gid] = g
+
+        return list(by_live_id.values())
 
     async def fetch_game_events(self, game_id: int, is_live: bool = False) -> Dict[str, Any]:
         """Fetch Tahap 2 `gameEvents` Detail JSON for a specific match."""
