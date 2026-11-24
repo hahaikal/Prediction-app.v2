@@ -1,25 +1,56 @@
-"""Worker (b): Pre-match & Live Checkpoint Tracker with Goal-Trigger Polling."""
+"""Worker (b): Concurrent Pre-match & Full Live Checkpoint Tracker with Goal-Trigger Polling & Safety Timeout."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 from src.config import AppConfig
-from src.db.repository import DatabaseRepository
+from src.db.repository import (
+    DATASET_COMPLETENESS_FULL,
+    DATASET_COMPLETENESS_PARTIAL,
+    DatabaseRepository,
+    compute_dataset_completeness_metadata,
+)
 from src.engine.state_machine import MatchTrackingState
 from src.scraper.parser import (
     extract_live_score_and_minute,
     is_handicap_market_blocked,
+    is_live_match_started,
     is_valid_football_match,
     parse_game_events_snapshot,
     unwrap_games_feed,
 )
 from src.scraper.session import OneXBetSessionManager
+from src.workers.ft_settlement_worker import compute_team_similarity
 
 logger = logging.getLogger(__name__)
+
+_REQUIRED_PREMATCH_SET: frozenset[str] = frozenset(
+    {"PRE_5H", "PRE_1H", "PRE_30M", "PRE_10M"}
+)
+
+
+def _extract_feed_team_names(game: Dict[str, Any]) -> Tuple[str, str]:
+    opp1 = game.get("opponent1") if isinstance(game.get("opponent1"), dict) else {}
+    opp2 = game.get("opponent2") if isinstance(game.get("opponent2"), dict) else {}
+    home = str(
+        opp1.get("fullName")
+        or opp1.get("name")
+        or game.get("O1E")
+        or game.get("O1")
+        or ""
+    ).strip()
+    away = str(
+        opp2.get("fullName")
+        or opp2.get("name")
+        or game.get("O2E")
+        or game.get("O2")
+        or ""
+    ).strip()
+    return home, away
 
 
 class CheckpointTrackerWorker:
@@ -27,6 +58,17 @@ class CheckpointTrackerWorker:
     Executes scheduled pre-match checkpoints (`PRE_5H`, `PRE_1H`, `PRE_30M`, `PRE_10M`)
     and live checkpoints (`LIVE_M1`, `LIVE_M10`, `LIVE_M20`, `LIVE_HT`, `LIVE_M50`, plus
     `GOAL_{N}_INSTANT`, `GOAL_{N}_PLUS_10`, `GOAL_{N}_PLUS_15` up to minute 50).
+
+    Architecture upgrades:
+    - Independent concurrent loops (`_run_live_loop` every ~22s + `_run_prematch_loop` every 30s)
+      via `asyncio.gather` so pre-match batches never block live goal/minute detection.
+    - Parallel `gameEvents` snapshot execution bounded by `asyncio.Semaphore(8)` per loop
+      plus per-match `asyncio.Lock` isolation.
+    - Full Live Feed compatibility (`LiveFeed/Get1x2_VZip` + `main-live-feed/v3/games1x2`),
+      supporting `SC.FS.S1`/`S2`, `SC.TS`, `SC.CPS`, and 3-tier match linking (`constId`/`CI`,
+      `live_game_id`, and league+kickoff+team fallback when `CI` is omitted on VZip live items).
+    - Automatic `dataset_completeness` labeling (`full_complete`, `prematch_only`, `partial`)
+      and 130-minute Safety Timeout so matches never remain stuck in `scheduled` or `live`.
     """
 
     def __init__(
@@ -38,6 +80,17 @@ class CheckpointTrackerWorker:
         self.config = config
         self.session = session
         self.repository = repository
+        concurrency = max(1, int(self.config.worker_concurrency))
+        self._live_semaphore = asyncio.Semaphore(concurrency)
+        self._prematch_semaphore = asyncio.Semaphore(concurrency)
+        self._match_locks: Dict[int, asyncio.Lock] = {}
+
+    def _get_match_lock(self, const_id: int) -> asyncio.Lock:
+        lock = self._match_locks.get(const_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._match_locks[const_id] = lock
+        return lock
 
     @staticmethod
     def _parse_kickoff(kickoff_ts: str | datetime) -> datetime:
@@ -46,6 +99,97 @@ class CheckpointTrackerWorker:
         text = str(kickoff_ts).replace("Z", "+00:00")
         dt = datetime.fromisoformat(text)
         return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+    @staticmethod
+    def _finalize_live_completeness(state: MatchTrackingState) -> Dict[str, Any]:
+        """
+        Compute `dataset_completeness` metadata when a match finishes its live tracking cycle
+        (`LIVE_M50` / `GOAL_*` cycle / Hard Cutoff `T > 50`) and moves to `awaiting_ft`.
+        """
+        completed_set = set(state.completed_checkpoints)
+        has_all_pre = _REQUIRED_PREMATCH_SET.issubset(completed_set)
+        has_any_live = any(
+            t.startswith("LIVE_") or t.startswith("GOAL_") for t in completed_set
+        )
+        if has_all_pre and has_any_live:
+            return {
+                "dataset_completeness": DATASET_COMPLETENESS_FULL,
+                "usable_for_models": ["prematch", "live"],
+                "exclude_from_live_models": False,
+            }
+        return {
+            "dataset_completeness": DATASET_COMPLETENESS_PARTIAL,
+            "usable_for_models": [],
+            "exclude_from_live_models": True,
+        }
+
+    def sweep_stale_matches(self, now: Optional[datetime] = None) -> int:
+        """
+        Safety Timeout: Move any `scheduled` or `live` match past
+        `kickoff_ts + ft_settlement_delay_minutes` (default 130 minutes) to `awaiting_ft`,
+        labeling `dataset_completeness` (`full_complete`, `prematch_only`, or `partial`).
+        """
+        current_time = now or datetime.now(timezone.utc)
+        cutoff_delta = timedelta(minutes=self.config.ft_settlement_delay_minutes)
+        active_matches = self.repository.list_matches_by_status(["scheduled", "live"])
+        swept_count = 0
+
+        for match in active_matches:
+            kickoff_dt = self._parse_kickoff(match["kickoff_ts"])
+            if current_time < kickoff_dt + cutoff_delta:
+                continue
+
+            const_id = int(match["const_id"])
+            prev_status = str(match.get("status") or "scheduled")
+            existing_raw = dict(match.get("tracking_state") or {})
+            state = MatchTrackingState.from_dict(existing_raw, status=prev_status)
+
+            # Cancel any remaining pending baselines and unfinished goal schedules
+            state._cancel_active_goal_schedule()
+            for tag in list(state.pending_baselines):
+                state._cancel_checkpoint(tag)
+            state.status = "awaiting_ft"
+
+            # If status was already 'live' (e.g. attempted live polling before dropping out),
+            # treat `has_any_live_snapshot` according to completed live tags OR live entry:
+            completed_live = any(
+                t.startswith("LIVE_") or t.startswith("GOAL_")
+                for t in state.completed_checkpoints
+            )
+            completeness_meta = compute_dataset_completeness_metadata(
+                state.completed_checkpoints,
+                has_any_live_snapshot=(prev_status == "live" and completed_live),
+            )
+            # If match entered `live` without completing `LIVE_M50`/`GOAL_*` and had live activity,
+            # ensure cut-off live matches are marked `partial` rather than `prematch_only` when live snapshots exist.
+            if prev_status == "live" and completed_live and completeness_meta["dataset_completeness"] != DATASET_COMPLETENESS_FULL:
+                completeness_meta = {
+                    "dataset_completeness": DATASET_COMPLETENESS_PARTIAL,
+                    "usable_for_models": [],
+                    "exclude_from_live_models": True,
+                }
+
+            merged_state: Dict[str, Any] = {
+                **existing_raw,
+                **state.to_dict(),
+                **completeness_meta,
+                "safety_timeout_at": current_time.isoformat(),
+                "safety_timeout_from_status": prev_status,
+            }
+            self.repository.update_match_state(
+                const_id=const_id,
+                status="awaiting_ft",
+                tracking_state=merged_state,
+            )
+            swept_count += 1
+            logger.info(
+                "Safety timeout moved stale match const_id=%d (%s -> awaiting_ft, completeness=%s)",
+                const_id,
+                prev_status,
+                completeness_meta["dataset_completeness"],
+            )
+
+        return swept_count
 
     async def capture_checkpoint_snapshot(
         self,
@@ -93,7 +237,7 @@ class CheckpointTrackerWorker:
                 )
                 return False
 
-            self.repository.save_odds_snapshot_rows(rows)
+            await asyncio.to_thread(self.repository.save_odds_snapshot_rows, rows)
             logger.info(
                 "Saved %d snapshot rows for const_id=%d at checkpoint=%s",
                 len(rows),
@@ -102,146 +246,329 @@ class CheckpointTrackerWorker:
             )
             return True
 
+    async def _process_single_prematch(
+        self,
+        match: Dict[str, Any],
+        current_time: datetime,
+    ) -> int:
+        const_id = int(match["const_id"])
+        game_id = match.get("prematch_game_id")
+        if not game_id:
+            return 0
+
+        kickoff_dt = self._parse_kickoff(match["kickoff_ts"])
+        minutes_until_kickoff = (kickoff_dt - current_time).total_seconds() / 60.0
+        if minutes_until_kickoff <= 0:
+            return 0
+
+        # Quick check before acquiring semaphore/lock
+        preview_state = MatchTrackingState.from_dict(
+            match.get("tracking_state"), status=match.get("status", "scheduled")
+        )
+        if not preview_state.get_due_prematch_checkpoints(minutes_until_kickoff):
+            return 0
+
+        async with self._prematch_semaphore:
+            async with self._get_match_lock(const_id):
+                fresh = await asyncio.to_thread(self.repository.get_match, const_id) or match
+                if fresh.get("status") != "scheduled":
+                    return 0
+                existing_raw = dict(fresh.get("tracking_state") or {})
+                state = MatchTrackingState.from_dict(existing_raw, status="scheduled")
+                due_tags = state.get_due_prematch_checkpoints(minutes_until_kickoff)
+                if not due_tags:
+                    return 0
+
+                local_triggered = 0
+                for tag in due_tags:
+                    try:
+                        saved = await self.capture_checkpoint_snapshot(
+                            const_id=const_id,
+                            game_id=int(game_id),
+                            checkpoint_tag=tag,
+                            phase="pre_match",
+                            is_instant_goal=False,
+                        )
+                        if saved:
+                            state.mark_checkpoint_completed(tag)
+                            local_triggered += 1
+                        else:
+                            state._cancel_checkpoint(tag)
+                    except Exception as exc:
+                        logger.warning(
+                            "Error capturing pre-match checkpoint %s for const_id=%d: %s",
+                            tag,
+                            const_id,
+                            exc,
+                        )
+
+                merged_state = {**existing_raw, **state.to_dict()}
+                await asyncio.to_thread(
+                    self.repository.update_match_state,
+                    const_id,
+                    state.status,
+                    merged_state,
+                )
+                return local_triggered
+
     async def process_prematch_checkpoints(self, now: Optional[datetime] = None) -> int:
-        """Check all `scheduled` matches and trigger any due `PRE_*` checkpoints."""
+        """
+        Sweep any overdue (`>= 130m`) active matches, then process all due `PRE_*`
+        checkpoints concurrently using `asyncio.Semaphore(8)`.
+        """
         current_time = now or datetime.now(timezone.utc)
-        scheduled_matches = self.repository.list_matches_by_status(["scheduled"])
-        triggered_count = 0
+        await asyncio.to_thread(self.sweep_stale_matches, current_time)
 
-        for match in scheduled_matches:
-            const_id = int(match["const_id"])
-            game_id = match.get("prematch_game_id")
-            if not game_id:
+        scheduled_matches = await asyncio.to_thread(
+            self.repository.list_matches_by_status, ["scheduled"]
+        )
+        if not scheduled_matches:
+            return 0
+
+        counts = await asyncio.gather(
+            *(self._process_single_prematch(m, current_time) for m in scheduled_matches)
+        )
+        return sum(counts)
+
+    def _resolve_tracked_match_for_live_game(
+        self,
+        game: Dict[str, Any],
+        by_const_id: Dict[int, Dict[str, Any]],
+        by_live_id: Dict[int, Dict[str, Any]],
+        active_matches: List[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Match a 1xBet live feed item (`v3/games1x2` or `LiveFeed/Get1x2_VZip`) to a tracked
+        DB match using a 3-tier cascade:
+          1. Exact `const_id` (`constId` / `mainConstId` / `CI`)
+          2. Exact `live_game_id` (`id` / `I`)
+          3. Fallback `(kickoff proximity <= 90m + fuzzy Home/Away similarity >= 85%)` for
+             `LiveFeed/Get1x2_VZip` items that omit `CI` or suffer 1xBet live `constId` drift.
+        """
+        raw_cid = game.get("constId") or game.get("mainConstId") or game.get("CI")
+        if raw_cid is not None:
+            matched = by_const_id.get(int(raw_cid))
+            if matched is not None:
+                return matched
+
+        raw_gid = game.get("id") or game.get("I")
+        if raw_gid is not None:
+            matched = by_live_id.get(int(raw_gid))
+            if matched is not None:
+                return matched
+
+        g_home, g_away = _extract_feed_team_names(game)
+        if not g_home or not g_away:
+            return None
+
+        g_start_ts = int(game.get("startTs") or game.get("S") or 0)
+        liga = game.get("liga") if isinstance(game.get("liga"), dict) else {}
+        g_lid: Optional[int] = None
+        if liga.get("id") is not None:
+            g_lid = int(liga["id"])
+        elif game.get("LI") is not None:
+            g_lid = int(game["LI"])
+
+        best_match: Optional[Dict[str, Any]] = None
+        best_score: Tuple[int, float, float] = (-1, -1.0, -1e9)
+
+        for cand in active_matches:
+            if g_start_ts > 0 and cand.get("kickoff_ts"):
+                cand_ts = int(self._parse_kickoff(cand["kickoff_ts"]).timestamp())
+                diff_min = abs(g_start_ts - cand_ts) / 60.0
+                if diff_min > 90.0:
+                    continue
+            else:
+                diff_min = 0.0
+
+            sim_h = compute_team_similarity(str(cand.get("home_team") or ""), g_home)
+            if sim_h < 85.0:
+                continue
+            sim_a = compute_team_similarity(str(cand.get("away_team") or ""), g_away)
+            if sim_a < 85.0:
                 continue
 
-            kickoff_dt = self._parse_kickoff(match["kickoff_ts"])
-            minutes_until_kickoff = (kickoff_dt - current_time).total_seconds() / 60.0
-            state = MatchTrackingState.from_dict(
-                match.get("tracking_state"), status=match.get("status", "scheduled")
+            same_league = (
+                1
+                if (
+                    g_lid is not None
+                    and cand.get("league_id") is not None
+                    and int(cand["league_id"]) == g_lid
+                )
+                else 0
             )
+            rank_key = (same_league, (sim_h + sim_a) / 2.0, -diff_min)
+            if rank_key > best_score:
+                best_score = rank_key
+                best_match = cand
 
-            due_tags = state.get_due_prematch_checkpoints(minutes_until_kickoff)
-            if not due_tags:
-                continue
+        return best_match
 
-            for tag in due_tags:
-                try:
-                    saved = await self.capture_checkpoint_snapshot(
-                        const_id=const_id,
-                        game_id=int(game_id),
-                        checkpoint_tag=tag,
-                        phase="pre_match",
-                        is_instant_goal=False,
+    async def _process_single_live_game(
+        self,
+        game: Dict[str, Any],
+        match: Dict[str, Any],
+    ) -> int:
+        const_id = int(match["const_id"])
+        live_game_id = int(game.get("id") or game.get("I"))
+
+        scores = (
+            game.get("scores")
+            if isinstance(game.get("scores"), dict)
+            else (game.get("SC") if isinstance(game.get("SC"), dict) else {})
+        )
+        score_home, score_away, raw_minute, is_halftime = extract_live_score_and_minute(
+            scores, str(game.get("periodName") or game.get("PN") or "")
+        )
+        match_minute = raw_minute if raw_minute is not None else 1
+
+        async with self._live_semaphore:
+            async with self._get_match_lock(const_id):
+                fresh = await asyncio.to_thread(self.repository.get_match, const_id) or match
+                if fresh.get("status") in ("awaiting_ft", "finished", "cancelled"):
+                    return 0
+
+                existing_raw = dict(fresh.get("tracking_state") or {})
+                state = MatchTrackingState.from_dict(
+                    existing_raw, status=fresh.get("status", "live")
+                )
+                due_tags, goal_events = state.evaluate_live_tick(
+                    match_minute=match_minute,
+                    score_home=score_home,
+                    score_away=score_away,
+                    is_halftime=is_halftime,
+                )
+
+                for ge in goal_events:
+                    await asyncio.to_thread(
+                        self.repository.insert_goal_event, {"const_id": const_id, **ge}
                     )
-                    if saved:
-                        state.mark_checkpoint_completed(tag)
-                        triggered_count += 1
-                    else:
-                        state._cancel_checkpoint(tag)
-                except Exception as exc:
-                    logger.warning(
-                        "Error capturing pre-match checkpoint %s for const_id=%d: %s",
-                        tag,
-                        const_id,
-                        exc,
-                    )
 
-            self.repository.update_match_state(
-                const_id=const_id,
-                status=state.status,
-                tracking_state=state.to_dict(),
-            )
+                local_triggered = 0
+                for tag in due_tags:
+                    is_instant = tag.endswith("_INSTANT")
+                    try:
+                        saved = await self.capture_checkpoint_snapshot(
+                            const_id=const_id,
+                            game_id=live_game_id,
+                            checkpoint_tag=tag,
+                            phase="live",
+                            is_instant_goal=is_instant,
+                        )
+                        if saved:
+                            state.mark_checkpoint_completed(tag)
+                            local_triggered += 1
+                        else:
+                            state._cancel_checkpoint(tag)
+                    except Exception as exc:
+                        logger.warning(
+                            "Error capturing live checkpoint %s for const_id=%d: %s",
+                            tag,
+                            const_id,
+                            exc,
+                        )
 
-        return triggered_count
+                state.check_and_finalize_cutoff(match_minute)
 
-    async def process_live_feed_payload(self, live_feed_payload: Any) -> int:
+                merged_state: Dict[str, Any] = {**existing_raw, **state.to_dict()}
+                if state.status == "awaiting_ft":
+                    merged_state.update(self._finalize_live_completeness(state))
+
+                await asyncio.to_thread(
+                    self.repository.update_match_state,
+                    const_id,
+                    state.status,
+                    merged_state,
+                    live_game_id,
+                )
+                return local_triggered
+
+    async def process_live_feed_payload(
+        self,
+        live_feed_payload: Any,
+        now: Optional[datetime] = None,
+    ) -> int:
         """
-        Process a 1xBet Live Football Feed (`games1x2` live) tick:
-        - Links `live_game_id` via `constId` (`const_id`).
-        - Stores fallback live score (`last_score_home`, `last_score_away`) in `tracking_state`.
-        - Evaluates live checkpoints & Goal-Trigger state machine up to minute 50.
+        Process a 1xBet Live Football Feed (`fetch_full_live_feed`, `Get1x2_VZip`, or `v3/games1x2`) tick:
+        - Prefetches active DB matches (`scheduled`, `live`) in a single query.
+        - Links `live_game_id` (`id` / `I`) via `const_id`, `live_game_id`, or team+kickoff fallback.
+        - Evaluates live checkpoints & Goal-Trigger state machine concurrently via `asyncio.Semaphore(8)`.
+        - Automatically stamps `dataset_completeness` (`full_complete` or `partial`) upon `awaiting_ft`.
         """
+        _ = now
         games = unwrap_games_feed(live_feed_payload)
-        triggered_count = 0
+        if not games:
+            return 0
+
+        active_matches = await asyncio.to_thread(
+            self.repository.list_matches_by_status, ["scheduled", "live"]
+        )
+        if not active_matches:
+            return 0
+
+        by_const_id: Dict[int, Dict[str, Any]] = {
+            int(m["const_id"]): m for m in active_matches if m.get("const_id") is not None
+        }
+        by_live_id: Dict[int, Dict[str, Any]] = {
+            int(m["live_game_id"]): m for m in active_matches if m.get("live_game_id") is not None
+        }
+
+        matched_pairs: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        claimed_const_ids: set[int] = set()
 
         for game in games:
             if not is_valid_football_match(game):
                 continue
+            if not is_live_match_started(game):
+                continue
 
-            const_id = int(game.get("constId") or game.get("mainConstId"))
-            live_game_id = int(game["id"])
-            match = self.repository.get_match(const_id)
+            match = self._resolve_tracked_match_for_live_game(
+                game=game,
+                by_const_id=by_const_id,
+                by_live_id=by_live_id,
+                active_matches=active_matches,
+            )
             if match is None:
                 continue
 
-            if match.get("status") in ("awaiting_ft", "finished", "cancelled"):
+            cid = int(match["const_id"])
+            if cid in claimed_const_ids:
                 continue
+            claimed_const_ids.add(cid)
+            matched_pairs.append((game, match))
 
-            if game.get("nonStarted") is True:
-                continue
+        if not matched_pairs:
+            return 0
 
-            scores = game.get("scores") if isinstance(game.get("scores"), dict) else {}
-            if str(scores.get("info") or "").lower().startswith("pre-match"):
-                continue
+        counts = await asyncio.gather(
+            *(self._process_single_live_game(g, m) for g, m in matched_pairs)
+        )
+        return sum(counts)
 
-            score_home, score_away, raw_minute, is_halftime = extract_live_score_and_minute(
-                scores, str(game.get("periodName") or "")
-            )
-            match_minute = raw_minute if raw_minute is not None else 1
+    async def _run_live_loop(self) -> None:
+        """Dedicated Live polling loop (every 20-25s) isolated from Pre-Match work."""
+        while True:
+            try:
+                live_games = await self.session.fetch_full_live_feed(
+                    count=self.config.live_feed_vzip_count
+                )
+                await self.process_live_feed_payload(live_games)
+            except Exception as exc:
+                logger.error("CheckpointTrackerWorker live loop error: %s", exc)
+            await asyncio.sleep(self.config.live_poll_interval_sec)
 
-            state = MatchTrackingState.from_dict(
-                match.get("tracking_state"), status=match.get("status", "live")
-            )
-            due_tags, goal_events = state.evaluate_live_tick(
-                match_minute=match_minute,
-                score_home=score_home,
-                score_away=score_away,
-                is_halftime=is_halftime,
-            )
-
-            for ge in goal_events:
-                self.repository.insert_goal_event({"const_id": const_id, **ge})
-
-            for tag in due_tags:
-                is_instant = tag.endswith("_INSTANT")
-                try:
-                    saved = await self.capture_checkpoint_snapshot(
-                        const_id=const_id,
-                        game_id=live_game_id,
-                        checkpoint_tag=tag,
-                        phase="live",
-                        is_instant_goal=is_instant,
-                    )
-                    if saved:
-                        state.mark_checkpoint_completed(tag)
-                        triggered_count += 1
-                    else:
-                        state._cancel_checkpoint(tag)
-                except Exception as exc:
-                    logger.warning(
-                        "Error capturing live checkpoint %s for const_id=%d: %s",
-                        tag,
-                        const_id,
-                        exc,
-                    )
-
-            state.check_and_finalize_cutoff(match_minute)
-            self.repository.update_match_state(
-                const_id=const_id,
-                status=state.status,
-                tracking_state=state.to_dict(),
-                live_game_id=live_game_id,
-            )
-
-        return triggered_count
-
-    async def run_forever(self) -> None:
-        """Continuously monitor pre-match and live checkpoints every 20-30 seconds."""
+    async def _run_prematch_loop(self) -> None:
+        """Dedicated Pre-Match checkpoint & safety-timeout loop (every 30s)."""
         while True:
             try:
                 await self.process_prematch_checkpoints()
-                live_payload = await self.session.fetch_live_feed(count=self.config.feed_count)
-                await self.process_live_feed_payload(live_payload)
             except Exception as exc:
-                logger.error("CheckpointTrackerWorker error: %s", exc)
-            await asyncio.sleep(self.config.live_poll_interval_sec)
+                logger.error("CheckpointTrackerWorker prematch loop error: %s", exc)
+            await asyncio.sleep(self.config.prematch_poll_interval_sec)
+
+    async def run_forever(self) -> None:
+        """Run independent concurrent Live and Pre-Match loops via `asyncio.gather`."""
+        await asyncio.gather(
+            self._run_live_loop(),
+            self._run_prematch_loop(),
+        )

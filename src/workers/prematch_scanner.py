@@ -61,6 +61,7 @@ class PrematchScannerWorker:
 
         to_upsert_by_const: Dict[int, Dict[str, Any]] = {}
         skipped_lead_time = 0
+        skipped_low_events = 0
         for game in games:
             if not is_valid_football_match(game):
                 continue
@@ -79,6 +80,10 @@ class PrematchScannerWorker:
                     skipped_lead_time += 1
                     continue
 
+                if int(parsed.get("events_count") or 0) < self.config.min_events_count:
+                    skipped_low_events += 1
+                    continue
+
                 initial_state = MatchTrackingState(status="scheduled")
                 parsed["status"] = "scheduled"
                 parsed["tracking_state"] = initial_state.to_dict()
@@ -95,11 +100,13 @@ class PrematchScannerWorker:
 
         logger.info(
             "PrematchScanner processed %d raw games -> %d valid football matches upserted "
-            "(skipped %d matches with kickoff < %d min).",
+            "(skipped %d kickoff < %d min, %d eventsCount < %d).",
             len(games),
             len(registered),
             skipped_lead_time,
             self.config.min_prematch_lead_minutes,
+            skipped_low_events,
+            self.config.min_events_count,
         )
         return registered
 
