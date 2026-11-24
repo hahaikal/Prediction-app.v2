@@ -122,7 +122,7 @@ def extract_live_score_and_minute(
 ) -> Tuple[int, int, Optional[int], bool]:
     """
     Extract `(score_home, score_away, match_minute, is_halftime)` from 1xBet `scores` (v3) or `SC` (VZip).
-    Handles explicit `matchMinute`, 1xBet v3 `timer.timeSec` / `fullScoreDetail`, and VZip `FS` / `TS`.
+    Handles explicit `matchMinute`, 1xBet v3 `timer.timeSec` / `fullScoreDetail`, and VZip `FS` / `TS` / `CP` / `CPS` / `I`.
     """
     if not isinstance(scores, dict):
         return 0, 0, None, False
@@ -142,6 +142,29 @@ def extract_live_score_and_minute(
     score_home = int(raw_s1 or 0)
     score_away = int(raw_s2 or 0)
 
+    period_desc = " ".join(
+        str(x or "")
+        for x in (
+            scores.get("periodName"),
+            scores.get("currentPeriodName"),
+            scores.get("CPS"),
+            scores.get("statusLineStr"),
+            scores.get("SLS"),
+            scores.get("info"),
+            scores.get("I"),
+            fallback_period_name,
+        )
+    ).lower()
+    is_halftime = (
+        "half time" in period_desc
+        or "halftime" in period_desc
+        or "break" in period_desc
+        or "intermission" in period_desc
+        or "pause" in period_desc
+        or period_desc.strip() in ("ht", "half")
+        or ("half" in period_desc and "1st" not in period_desc and "2nd" not in period_desc)
+    )
+
     match_minute: Optional[int] = None
     if scores.get("matchMinute") is not None:
         try:
@@ -155,6 +178,8 @@ def extract_live_score_and_minute(
                 sec_val = int(time_sec)
                 if sec_val > 0:
                     match_minute = max(1, sec_val // 60)
+                elif sec_val == 0 and scores.get("currentPeriod") in (1, 2) and not is_halftime:
+                    match_minute = 1
             except (ValueError, TypeError):
                 match_minute = None
     elif scores.get("TS") is not None:
@@ -162,29 +187,43 @@ def extract_live_score_and_minute(
             sec_val = int(scores["TS"])
             if sec_val > 0:
                 match_minute = max(1, sec_val // 60)
+            elif sec_val == 0 and scores.get("CP") in (1, 2) and not is_halftime:
+                match_minute = 1
         except (ValueError, TypeError):
             match_minute = None
 
-    period_desc = " ".join(
-        str(x or "")
-        for x in (
-            scores.get("periodName"),
-            scores.get("currentPeriodName"),
-            scores.get("CPS"),
-            scores.get("statusLineStr"),
-            scores.get("info"),
-            scores.get("I"),
-            fallback_period_name,
-        )
-    ).lower()
-    is_halftime = (
-        "half time" in period_desc
-        or "halftime" in period_desc
-        or "break" in period_desc
-        or period_desc.strip() in ("ht", "half")
-        or ("half" in period_desc and "1st" not in period_desc and "2nd" not in period_desc)
-    )
+    if is_halftime and match_minute is None:
+        match_minute = 45
+
     return score_home, score_away, match_minute, is_halftime
+
+
+def is_live_match_started(game: Dict[str, Any]) -> bool:
+    """
+    Return True if a live feed game (`games1x2` v3 or `LiveFeed/Get1x2_VZip`) has actually kicked off,
+    filtering out pre-match lobby placeholders (`nonStarted=True`, `NS=True`, `Pre-match bets`).
+    """
+    if game.get("nonStarted") is True or game.get("NS") is True:
+        return False
+
+    scores = (
+        game.get("scores")
+        if isinstance(game.get("scores"), dict)
+        else (game.get("SC") if isinstance(game.get("SC"), dict) else {})
+    )
+    info_text = str(scores.get("info") or scores.get("I") or "").strip().lower()
+    if info_text.startswith(("pre-match", "before start", "not started")):
+        return False
+
+    if "SC" in game and "scores" not in game:
+        if (
+            scores.get("CP") is None
+            and scores.get("TS") is None
+            and not str(scores.get("CPS") or "").strip()
+        ):
+            return False
+
+    return True
 
 
 def _extract_team_name(opponent: Optional[Dict[str, Any]]) -> str:
@@ -262,10 +301,19 @@ def is_valid_football_match(game: Dict[str, Any]) -> bool:
         if kw in combined_text:
             return False
 
-    # Ensure permanent match key constId / mainConstId / CI and game id / I exist
+    # Ensure game id (`id` / `I`) exists; for pre-match items (`kind != 1`), `constId` / `CI` is mandatory.
+    # On `LiveFeed/Get1x2_VZip` (`KI == 1`), 1xBet may omit `CI` in the list payload while providing `I`,
+    # `LI`, `S`, `O1`/`O2` (which `CheckpointTrackerWorker` links via `constId` / `live_game_id` / league+team).
     const_id = game.get("constId") or game.get("mainConstId") or game.get("CI")
     game_id = game.get("id") or game.get("I")
-    if not const_id or not game_id:
+    if not game_id:
+        return False
+    is_live_item = (
+        game.get("kind") == 1
+        or game.get("KI") == 1
+        or isinstance(game.get("SC"), dict)
+    )
+    if not is_live_item and not const_id:
         return False
 
     return True
@@ -273,10 +321,11 @@ def is_valid_football_match(game: Dict[str, Any]) -> bool:
 
 def parse_match_discovery(game: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Convert a valid 1xBet `games1x2` (v3) or `Get1x2_VZip` (LineFeed) item into a dictionary
+    Convert a valid 1xBet `games1x2` (v3) or `Get1x2_VZip` (LineFeed / LiveFeed) item into a dictionary
     matching the `matches` table schema. Uses `constId` / `CI` as Primary Key (`const_id`).
     """
-    const_id = int(game.get("constId") or game.get("mainConstId") or game.get("CI"))
+    raw_cid = game.get("constId") or game.get("mainConstId") or game.get("CI")
+    const_id = int(raw_cid) if raw_cid is not None else 0
     game_id = int(game.get("id") or game.get("I"))
     kind = int(game.get("kind") or game.get("KI") or 3)  # 3 = Pre-match, 1 = Live
 
