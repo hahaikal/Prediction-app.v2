@@ -296,6 +296,7 @@ class TestParserAndWorkers(unittest.TestCase):
         self.assertIn("/rest/v1/matches?on_conflict=const_id", post_req.full_url)
         self.assertEqual(post_req.get_header("Apikey"), "sb_secret_test_key")
         self.assertEqual(post_req.get_header("Authorization"), "Bearer sb_secret_test_key")
+        self.assertIn("return=minimal", post_req.get_header("Prefer"))
         self.assertIn("resolution=merge-duplicates", post_req.get_header("Prefer"))
 
     def test_linefeed_vzip_full_schedule_format_and_sorted_champs(self) -> None:
@@ -405,8 +406,16 @@ class TestParserAndWorkers(unittest.TestCase):
             repository=repo,
         )
         upserted = scanner.process_feed_payload(feed, now=now_dt)
-        self.assertEqual({m["const_id"] for m in upserted}, {777001, 777003})
+        # Only new valid match 777003 is sent to DB; 777001 is unchanged (`prematch_game_id=111001`) so redundant upsert is skipped!
+        self.assertEqual({m["const_id"] for m in upserted}, {777003})
         self.assertIsNone(repo.get_match(777002))
+        self.assertEqual(repo.get_match(777001)["tracking_state"]["completed_checkpoints"], ["PRE_5H"])
+
+        # If existing <200 match 777001 gets a rotated prematch_game_id (111999), it IS updated while preserving tracking_state
+        feed[0]["id"] = 111999
+        upserted_rotated = scanner.process_feed_payload(feed, now=now_dt)
+        self.assertEqual({m["const_id"] for m in upserted_rotated}, {777001})
+        self.assertEqual(repo.get_match(777001)["prematch_game_id"], 111999)
         self.assertEqual(repo.get_match(777001)["tracking_state"]["completed_checkpoints"], ["PRE_5H"])
 
 
