@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 
 class PrematchScannerWorker:
     """
-    Periodically polls 1xBet Pre-match Football Feed (`games1x2` with `count=200`),
-    applies the 6 mandatory filtering criteria, and registers/updates valid matches
+    Periodically polls 1xBet Pre-match Football Feed (`games1x2` / `Get1x2_VZip`),
+    applies the 6 mandatory filtering criteria, and registers valid matches
     in the `matches` table using `constId` (`const_id`) as Primary Key.
     """
 
@@ -44,14 +44,17 @@ class PrematchScannerWorker:
     ) -> List[Dict[str, Any]]:
         """
         Filter and upsert valid pre-match games from a `games1x2` JSON payload.
-        Newly discovered matches (`existing is None`) must have a kickoff time at least
-        `config.min_prematch_lead_minutes` (default 300 minutes / 5 hours) in the future
-        so that the full `PRE_5H -> PRE_1H -> PRE_30M -> PRE_10M` cycle can be recorded.
+        - Newly discovered matches (`existing is None`) must have kickoff >=
+          `config.min_prematch_lead_minutes` (default 300m / 5h) and `eventsCount >= min_events_count`.
+        - Existing matches in `live`, `awaiting_ft`, `finished`, or `cancelled` are skipped
+          immediately so historical/active states are never overwritten.
+        - Existing `scheduled` matches are only re-upserted if `prematch_game_id` changed,
+          eliminating redundant 5-minute batch writes to Supabase.
         """
         current_time = now or datetime.now(timezone.utc)
         games = unwrap_games_feed(feed_payload)
 
-        # Prefetch existing tracked matches in a single query to avoid N+1 HTTP calls
+        # Prefetch existing tracked matches (served from RAM when CachedDatabaseRepository is active)
         existing_rows = self.repository.list_matches_by_status(
             ["scheduled", "live", "awaiting_ft", "finished", "cancelled"]
         )
@@ -62,6 +65,9 @@ class PrematchScannerWorker:
         to_upsert_by_const: Dict[int, Dict[str, Any]] = {}
         skipped_lead_time = 0
         skipped_low_events = 0
+        skipped_unchanged = 0
+        skipped_non_scheduled = 0
+
         for game in games:
             if not is_valid_football_match(game):
                 continue
@@ -88,21 +94,38 @@ class PrematchScannerWorker:
                 parsed["status"] = "scheduled"
                 parsed["tracking_state"] = initial_state.to_dict()
             else:
-                parsed["status"] = existing.get("status", "scheduled")
+                existing_status = str(existing.get("status") or "scheduled")
+                if existing_status != "scheduled":
+                    skipped_non_scheduled += 1
+                    continue
+
+                new_prematch_id = parsed.get("prematch_game_id")
+                old_prematch_id = existing.get("prematch_game_id")
+                if new_prematch_id is None or old_prematch_id == new_prematch_id:
+                    skipped_unchanged += 1
+                    continue
+
+                parsed["status"] = "scheduled"
                 parsed["tracking_state"] = existing.get("tracking_state") or MatchTrackingState(
-                    status=parsed["status"]
+                    status="scheduled"
                 ).to_dict()
 
             to_upsert_by_const[const_id] = parsed
 
         batch_records = list(to_upsert_by_const.values())
-        registered = self.repository.upsert_matches_batch(batch_records, chunk_size=100)
+        registered = (
+            self.repository.upsert_matches_batch(batch_records, chunk_size=100)
+            if batch_records
+            else []
+        )
 
         logger.info(
-            "PrematchScanner processed %d raw games -> %d valid football matches upserted "
-            "(skipped %d kickoff < %d min, %d eventsCount < %d).",
+            "PrematchScanner processed %d raw games -> %d upserted "
+            "(skipped %d unchanged scheduled, %d active/finished, %d kickoff < %d min, %d eventsCount < %d).",
             len(games),
             len(registered),
+            skipped_unchanged,
+            skipped_non_scheduled,
             skipped_lead_time,
             self.config.min_prematch_lead_minutes,
             skipped_low_events,
