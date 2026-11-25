@@ -33,6 +33,8 @@ class AppConfig:
     proxy_url: Optional[str] = None
     supabase_url: str = ""
     supabase_key: str = ""
+    supabase_url_backup: str = ""
+    supabase_key_backup: str = ""
     feed_count: int = 50
     country_id: int = 169
     group_id: int = 1254
@@ -76,6 +78,8 @@ class AppConfig:
             proxy_url=proxy,
             supabase_url=os.getenv("SUPABASE_URL", "").strip(),
             supabase_key=os.getenv("SUPABASE_KEY", "").strip(),
+            supabase_url_backup=os.getenv("SUPABASE_URL_BACKUP", "").strip(),
+            supabase_key_backup=os.getenv("SUPABASE_KEY_BACKUP", "").strip(),
             feed_count=int(os.getenv("FEED_COUNT", "50")),
             country_id=int(os.getenv("ONEXBET_COUNTRY_ID", "169")),
             group_id=int(os.getenv("ONEXBET_GROUP_ID", "1254")),
