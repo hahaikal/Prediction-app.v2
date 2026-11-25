@@ -112,6 +112,11 @@ CREATE INDEX IF NOT EXISTS idx_rule_evaluations_const_rule
     ON public.rule_evaluations (const_id, rule_name);
 
 -- 5. Grant Privileges to Supabase API Roles (service_role, authenticated, anon)
+ALTER TABLE public.matches DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.odds_snapshots DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.goal_events DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.rule_evaluations DISABLE ROW LEVEL SECURITY;
+
 GRANT USAGE ON SCHEMA public TO postgres, anon, authenticated, service_role;
 GRANT ALL PRIVILEGES ON TABLE public.matches TO postgres, anon, authenticated, service_role;
 GRANT ALL PRIVILEGES ON TABLE public.odds_snapshots TO postgres, anon, authenticated, service_role;
