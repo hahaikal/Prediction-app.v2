@@ -145,6 +145,7 @@ class MatchTrackingState:
     def _cancel_checkpoint(self, tag: str) -> None:
         if tag in self.pending_baselines:
             self.pending_baselines.remove(tag)
+        self.active_goal_schedule = [g for g in self.active_goal_schedule if g.tag != tag]
         if tag not in self.completed_checkpoints and tag not in self.cancelled_checkpoints:
             self.cancelled_checkpoints.append(tag)
 

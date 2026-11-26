@@ -245,6 +245,29 @@ class TestStateMachineScenarios(unittest.TestCase):
         self.assertEqual(len(restored.active_goal_schedule), 2)
         self.assertEqual(restored.active_goal_schedule[0].tag, "GOAL_1_PLUS_10")
 
+    def test_cancel_checkpoint_removes_dynamic_goal_schedule_without_retry_loop(self) -> None:
+        """
+        Regression test: if markets are locked/empty when `GOAL_N_PLUS_10` or `PLUS_15`
+        becomes due (`_cancel_checkpoint`), it must be removed from `active_goal_schedule`
+        so subsequent 22s ticks do not repeatedly re-trigger warnings, and `check_and_finalize_cutoff`
+        transitions cleanly to `awaiting_ft`.
+        """
+        state = MatchTrackingState()
+        due, _ = state.evaluate_live_tick(48, 1, 0, AutoCompleteDue=False)
+        self.assertEqual(due, ["GOAL_1_INSTANT"])
+        state.mark_checkpoint_completed("GOAL_1_INSTANT")
+
+        # At minute 64, both GOAL_1_PLUS_10 (58') and GOAL_1_PLUS_15 (63') are due,
+        # and bookmaker has closed handicap lines (`saved == False` -> `_cancel_checkpoint`).
+        due_late, _ = state.evaluate_live_tick(64, 1, 0, AutoCompleteDue=False)
+        self.assertEqual(due_late, ["GOAL_1_PLUS_10", "GOAL_1_PLUS_15"])
+        for tag in due_late:
+            state._cancel_checkpoint(tag)
+
+        self.assertEqual(state.active_goal_schedule, [])
+        self.assertTrue(state.check_and_finalize_cutoff(64))
+        self.assertEqual(state.status, "awaiting_ft")
+
 
 if __name__ == "__main__":
     unittest.main()
