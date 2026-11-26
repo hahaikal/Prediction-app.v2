@@ -29,15 +29,15 @@ except ImportError:  # Fallback parser when python-dotenv is not installed
 class AppConfig:
     """Centralized application configuration loaded from environment variables."""
 
-    onexbet_domain: str = "https://1xlite-40806.pro"
+    onexbet_domain: str = "https://1xbetjap.com"
     proxy_url: Optional[str] = None
     supabase_url: str = ""
     supabase_key: str = ""
     supabase_url_backup: str = ""
     supabase_key_backup: str = ""
     feed_count: int = 50
-    country_id: int = 169
-    group_id: int = 1254
+    country_id: int = 218
+    group_id: int = 1195
     language: str = "en"
     max_balanced_odds_diff: float = 0.25
     max_balanced_margin_pct: float = 7.0
@@ -71,7 +71,7 @@ class AppConfig:
 
         if resolved_env is not None:
             load_dotenv(resolved_env)
-        domain = os.getenv("ONEXBET_DOMAIN", "https://1xlite-40806.pro").rstrip("/")
+        domain = os.getenv("ONEXBET_DOMAIN", "https://1xbetjap.com").rstrip("/")
         proxy = os.getenv("PROXY_URL", "").strip() or None
         return cls(
             onexbet_domain=domain,
@@ -81,8 +81,8 @@ class AppConfig:
             supabase_url_backup=os.getenv("SUPABASE_URL_BACKUP", "").strip(),
             supabase_key_backup=os.getenv("SUPABASE_KEY_BACKUP", "").strip(),
             feed_count=int(os.getenv("FEED_COUNT", "50")),
-            country_id=int(os.getenv("ONEXBET_COUNTRY_ID", "169")),
-            group_id=int(os.getenv("ONEXBET_GROUP_ID", "1254")),
+            country_id=int(os.getenv("ONEXBET_COUNTRY_ID", "218")),
+            group_id=int(os.getenv("ONEXBET_GROUP_ID", "1195")),
             language=os.getenv("ONEXBET_LNG", "en"),
             max_balanced_odds_diff=float(os.getenv("MAX_BALANCED_ODDS_DIFF", "0.25")),
             max_balanced_margin_pct=float(os.getenv("MAX_BALANCED_MARGIN_PCT", "7.0")),
