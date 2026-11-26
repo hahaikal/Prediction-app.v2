@@ -418,6 +418,26 @@ class TestParserAndWorkers(unittest.TestCase):
         self.assertEqual(repo.get_match(777001)["prematch_game_id"], 111999)
         self.assertEqual(repo.get_match(777001)["tracking_state"]["completed_checkpoints"], ["PRE_5H"])
 
+    def test_daemon_single_instance_lock_blocks_second_instance(self) -> None:
+        """Ensure `acquire_daemon_lock` prevents duplicate `src.main` processes from running."""
+        import tempfile
+        from pathlib import Path
+        from src.main import acquire_daemon_lock, release_daemon_lock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            lock_file = Path(tmpdir) / ".daemon.lock"
+            first = acquire_daemon_lock(lock_file)
+            self.assertIsNotNone(first)
+            try:
+                second = acquire_daemon_lock(lock_file)
+                self.assertIsNone(second)
+            finally:
+                release_daemon_lock(first)
+
+            reacquired = acquire_daemon_lock(lock_file)
+            self.assertIsNotNone(reacquired)
+            release_daemon_lock(reacquired)
+
 
 if __name__ == "__main__":
     unittest.main()

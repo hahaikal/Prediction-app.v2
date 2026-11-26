@@ -41,6 +41,7 @@ dist/
 
 # Logs & local databases
 *.log
+.daemon.lock
 logs/
 *.sqlite
 *.sqlite3
