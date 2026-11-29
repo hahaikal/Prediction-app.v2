@@ -415,3 +415,434 @@ Berdasarkan audit terhadap 59 pertandingan Kelompok B1 tanpa skor FT (median `ev
    - Filter `events_count >= min_events_count` (`200`) **hanya diterapkan saat mendaftarkan pertandingan baru (`existing is None`) di `PrematchScannerWorker`**.
    - **Data Eksisting Dilindungi 100%:** Seluruh `164` pertandingan historis `finished` yang memiliki `events_count < 200` (beserta pertandingan `scheduled`/`live` yang sudah terdaftar sebelumnya) **dibiarkan utuh** karena datanya sudah lengkap dan merepresentasikan populasi pasar `skewed`.
    - **Keamanan Fase Live:** `is_valid_football_match()` pada `CheckpointTrackerWorker` tidak memfilter `events_count` agar penurunan jumlah pasaran terbuka seiring berjalannya menit pertandingan live tidak pernah memutus perekaman.
+
+
+---
+
+## 9. Spesifikasi Dimensi Hari Pertandingan (`day_type` WIB) & Profiling Populasi Bersih Supabase (`N = 1.366`) (`data-analyst`)
+
+Bagian ini mendefinisikan dimensi pemisahan hari pertandingan berbasis Waktu Indonesia Barat (**`day_type`: `weekend` vs `normal_day`**) serta mendokumentasikan hasil ekstraksi **sekali tarik** (*single-pull*) dan audit populasi penuh terhadap seluruh data bersih terbaru di Supabase per **`2026-11-26T12:37:09Z`** (rentang kickoff `2026-11-21T22:00:00Z` s/d `2026-11-26T10:00:00Z`, atau **`2026-11-22 05:00 WIB` s/d `2026-11-26 17:00 WIB`**).
+
+Dataset lokal hasil ekstraksi disimpan di **`pipeline_state/dataset_prematch_daytype.json`** (`13.03 MB`, `1.366` laga `external_api` True FT 90' lengkap 4-titik) agar Tahap 2 (`quant-modeler`), Tahap 3 (`backtester-qa`), dan Tahap 4 (`python-programmer`) dapat bekerja sepenuhnya secara *offline* tanpa menarik ulang dari Supabase.
+
+---
+
+### A. Spesifikasi Variabel `day_type` & Aturan Batas Waktu WIB (`UTC+7`)
+
+Seluruh `kickoff_ts` (disimpan dalam `TIMESTAMPTZ` / UTC di Supabase) dikonversi ke zona waktu **WIB (`Asia/Jakarta`, offset tetap `UTC+07:00`, tanpa *Daylight Saving Time*)** sebelum klasifikasi.
+
+Misalkan `kickoff_wib = kickoff_ts_utc.astimezone(timezone(timedelta(hours=7)))`, dengan `wd = kickoff_wib.weekday()` (`0` = Senin, `1` = Selasa, `2` = Rabu, `3` = Kamis, `4` = Jumat, `5` = Sabtu, `6` = Minggu) dan tupel waktu `t = (hour, minute, second, microsecond)`:
+
+| Nilai `day_type` | Definisi Operasional User | Kondisi Matematis Eksak (WIB, `UTC+7`) | Durasi per Minggu | Proporsi Minggu |
+| :--- | :--- | :--- | ---: | ---: |
+| **`weekend`** | Jumat `12:00 WIB` s.d. Senin `12:00 WIB` | `(wd == 4 and t >= (12,0,0,0))` $\lor$ `wd in (5, 6)` $\lor$ `(wd == 0 and t <= (12,0,0,0))` | **72,0 jam** | 42,86% |
+| **`normal_day`** | Senin `12:01 WIB` s.d. Jumat `11:59 WIB` | `(wd == 0 and t > (12,0,0,0))` $\lor$ `wd in (1, 2, 3)` $\lor$ `(wd == 4 and t < (12,0,0,0))` | **96,0 jam** | 57,14% |
+
+#### Jaminan Nol Celah & Edge-Case Zona Waktu WIB
+1. **Partisi Eksaustif Tanpa Celah (`0` detik *gap*):** Meskipun deskripsi operasional menyebut `12:01 WIB` (karena jadwal kickoff sepakbola beresolusi menit), implementasi matematis memakai pertidaksamaan komplemen ketat **`<= (12, 0, 0, 0)`** (`weekend`) vs **`> (12, 0, 0, 0)`** (`normal_day`) pada Senin dan **`>= (12, 0, 0, 0)`** (`weekend`) vs **`< (12, 0, 0, 0)`** (`normal_day`) pada Jumat. Dengan demikian setiap detik termasuk sub-menit `12:00:01–12:00:59` tetap terpetakan deterministik tanpa celah maupun tumpang tindih (`72 + 96 = 168` jam).
+2. **Bebas Anomali DST:** `Asia/Jakarta` (`UTC+7`) tidak menerapkan *Daylight Saving Time*, sehingga pergeseran konversi `UTC -> WIB` konstan sepanjang tahun (tidak ada jam hilang/ganda).
+3. **Variabel Turunan Baru pada Dataset (`pipeline_state/dataset_prematch_daytype.json`):**
+   - `day_type` (`"weekend"` | `"normal_day"`): Dimensi pemisahan hari utama.
+   - `kickoff_wib` (`str`, ISO-8601 `+07:00`), `kickoff_date_wib` (`YYYY-MM-DD`), `kickoff_hour_wib` (`0–23`), `kickoff_minute_wib` (`0–59`).
+   - `weekday_wib` (`"Monday"`..`"Sunday"`), `weekday_wib_id` (`"Senin"`..`"Minggu"`), `weekday_wib_num` (`0..6`).
+   - `is_boundary_window_wib` (`bool`): Penanda kickoff dalam rentang `11:30–12:30 WIB` pada Senin/Jumat.
+   - `is_in_1200_1201_gap` (`bool`): Penanda audit sub-menit `12:00:01–12:00:59 WIB` pada Senin/Jumat.
+   - `is_oos_new` (`bool`) & `sample_split` (`"in_sample_prev"` | `"out_of_sample_new"`): Apakah `const_id` baru dibandingkan benchmark lama `pipeline_state/dataset_prematch_trajectory.json` (`N = 426`).
+   - `is_in_prev_comparable_420` (`bool`): Apakah `const_id` termasuk `420` laga comparable di benchmark lama.
+   - `dataset_completeness` (`"full_complete"` | `"prematch_only"`), `events_count` (`int`), serta alias `match_tier_3pt` (identik dengan `line_match_category_3pt`).
+
+---
+
+### B. Audit Populasi Total, Kebersihan Duplikasi, & Split Sampel (`In-Sample` vs `OOS`)
+
+#### 1. Populasi Database Supabase (`status = 'finished'`)
+| Metrik Audit | Jumlah | `%` | Keterangan |
+| :--- | ---: | ---: | :--- |
+| Total `finished` di tabel `matches` | **1.367** | 100,00% | `external_api`: **1.366 (99,93%)**, `1xbet_fallback`: **1 (0,07%)** |
+| Populasi `external_api` — **`full_complete`** | **837** | 61,27% | Lengkap 4 pre-match + terminal live (`LIVE_M50` / `GOAL_*`) |
+| Populasi `external_api` — **`prematch_only`** | **529** | 38,73% | Lengkap 4 pre-match, 0 snapshot live (sah untuk model Pre-Match) |
+| Populasi `external_api` — `partial` / `unlabeled` | **0 / 0** | 0,00% | 100% populasi bersih & terlabel kanonik |
+| Lengkap 3-Titik (`PRE_5H`, `PRE_1H`, `PRE_10M`) & 4-Titik (`+PRE_30M`) | **1.366** | **100,00%** | `0` laga gagal 3-titik / 4-titik |
+| **Comparable 3-Titik Apple-to-Apple (`is_comparable_3pt = true`)** | **1.337** | **97,88%** | `1.286` (94,14%) langsung di `L_5h`; `51` (3,73%) irisan tetangga; `1.336` juga ada di `PRE_30M` |
+| Non-comparable ekstrem (`no_3pt_overlap_shifted_far`) | **29** | 2,12% | `11` di `weekend` (1,26%), `18` di `normal_day` (3,63%); tetap disimpan untuk anti-*truncation bias* |
+
+#### 2. Verifikasi Bebas Duplikasi, Missing Values, & Invarian Matematis
+- **Duplikasi `matches`:** `0` duplikasi `const_id` dan `0` duplikasi semantik `(home_team, away_team, kickoff_ts)`.
+- **Duplikasi `odds_snapshots`:** Dari **`16.278` raw rows** yang ditarik (`PRE_5H`: `4.069`, `PRE_1H`: `4.072`, `PRE_30M`: `4.067`, `PRE_10M`: `4.070`), terdapat **`0` laga dengan `> 3` baris** dan **`0` laga dengan multiple `captured_at` batches** di keempat checkpoint! Seluruh `1.366/1.366` snapshot di setiap tag memiliki tepat **1 baris `is_main_balanced = true`** (rata-rata `2,98` baris/snapshot; `4` laga minor memiliki 1-baris pada minimal satu checkpoint: `389358880`, `396058902`, `396675675`, `396775034`).
+- **Missing Values:** **`0` nilai `null`/kosong** pada seluruh 23 kolom inti (`const_id`, `league_*`, `home/away_team`, `kickoff_ts/wib`, `day_type`, `dataset_completeness`, `events_count`, `score_source`, `ft_provider`, `final_score_*`, `pre_*_main_line`, `line_match_category_3pt`, `match_tier_3pt`, `movement_group`).
+- **Invarian Matematis & Timing:**
+  - Pelanggaran urutan kronologis ($t_{5h} < t_{1h} < t_{10m}$): **`0`** (`100%` lolos).
+  - Pelanggaran aditivitas ($\Delta_{5h\to 1h} + \Delta_{1h\to 10m} = \Delta_{5h\to 10m}$): **`0`** (`100%` lolos).
+  - Pelanggaran konsistensi arah no-vig pada `giving_drop` (`396`) & `receiving_drop` (`345`): **`0 / 741`** (`100%` memiliki $\Delta p^{\text{novig}}_{5h\to 10m} > 0$).
+  - Median timing: `lead_5h = 298,53` mnt, `lead_1h = 59,06` mnt, `lead_30m = 29,05` mnt, `lead_10m = 9,22` mnt; `gap_5h_1h = 239,88` mnt, `gap_1h_10m = 49,89` mnt, `gap_5h_10m = 289,72` mnt.
+  - **Anomali Minor (Terdokumentasi, Tidak Merusak Validitas):**
+    1. `3` laga (`395862993`, `396202919`, `396204923`, batch kickoff `2026-11-22T13:30:00Z`) memiliki `lead_10m_minutes` sedikit negatif (`-0,03` s/d `-0,09` menit = 1,9–5,6 detik pasca-kickoff nominal akibat *polling jitter*).
+    2. `5` laga memiliki `lead_10m_minutes > 30` menit (maks `99,71` mnt pada `396989126`, indikasi penundaan jadwal kickoff setelah snapshot `PRE_10M` diambil).
+    3. `5` laga `normal_day` memiliki `margin_pct` main line `> 13%` (maks `17,36%` pada `PRE_1H` liga minor regional).
+- **Integritas Skor FT 90':** Rata-rata total gol **`2,917`** gol/laga (`weekend`: `2,963`; `normal_day`: `2,837`), skor `0-0` sebesar **`5,93%`** (`81/1.366`: `weekend` `6,21%`, `normal_day` `5,44%`). Sumber `ft_provider`: `1xbet_results` (`918`, 67,2%), `flashscore` (`336`, 24,6%), `espn_original` (`46`, 3,4%), `1xbet_search` (`37`, 2,7%), `manual_user` (`16`, 1,2%), `fotmob` (`13`, 1,0%).
+
+#### 3. Komparasi `in_sample_prev` vs `out_of_sample_new` & Audit 16 Laga Benchmark Lama
+| Dimensi Split | Total 3-Titik (`N`) | Comparable 3-Titik (`N_comp`) | `weekend` (`N` / `N_comp`) | `normal_day` (`N` / `N_comp`) | `full_complete` / `prematch_only` |
+| :--- | ---: | ---: | ---: | ---: | :---: |
+| **`in_sample_prev`** *(ada di benchmark lama `N=426`)* | **410** (30,0%) | **404** (30,2%) | **410** / **404** (100%) | **0** / **0** (0%) | `382` / `28` |
+| **`out_of_sample_new`** *(laga baru pasca-benchmark)* | **956** (70,0%) | **933** (69,8%) | **460** / **455** (48,1%) | **496** / **478** (51,9%) | `455` / `501` |
+| **Total Populasi Bersih Saat Ini** | **1.366** | **1.337** | **870** / **859** (63,7%) | **496** / **478** (36,3%) | `837` / `529` |
+
+> **Catatan Audit 16 Laga Benchmark Lama (`426 -> 410`):** Sebanyak `16` dari `426` `const_id` di `dataset_prematch_trajectory.json` (seluruhnya kickoff Minggu 22 Nov 2026, termasuk `1` laga tanpa `PRE_30M`: `395518710` dan `15` laga berstatus `partial` / dibersihkan saat pembersihan database) tidak lagi hadir di populasi bersih `full_complete + prematch_only`. Seluruh `in_sample_prev` (`410`) berasal dari **`weekend`**, sehingga seluruh **`normal_day` (`496`) adalah 100% `out_of_sample_new`**, dan total populasi `external_api` (`1.366`) kini telah melampaui ambang `MIN_OOS_VALIDATION_SAMPLE = 1.000` (dengan `956` murni OOS baru).
+
+---
+
+### C. Distribusi Jadwal WIB (Hari, Tanggal, Jam) & Verifikasi Batas `12:00–12:01 WIB`
+
+| Tanggal & Hari WIB | `day_type` | `N` (`fc` / `po`) | `ev < 200` (`%`) | Median `events_count` | `balanced` `5H` / `10M` | `unchanged` (`%` comp) |
+| :--- | :--- | ---: | ---: | ---: | :---: | ---: |
+| `2026-11-22` (Minggu) | `weekend` | **738** (`278`/`460`) | 121 (16,4%) | 346 | `5,6%` / `10,7%` | 37,9% |
+| `2026-11-23` (Senin `00:00–12:00`) | `weekend` | **132** (`110`/`22`) | 22 (16,7%) | 549 | `12,9%` / `15,9%` | 29,2% |
+| `2026-11-23` (Senin `> 12:00`) | `normal_day` | **88** (`77`/`11`) | 20 (22,7%) | 324 | `4,5%` / `8,0%` | 34,9% |
+| `2026-11-24` (Selasa) | `normal_day` | **166** (`162`/`4`) | 18 (10,8%) | 643 | `12,0%` / `11,4%` | 27,2% |
+| `2026-11-25` (Rabu) | `normal_day` | **136** (`105`/`31`) | 6 (4,4%) | 971 | `11,0%` / `14,7%` | 18,0% |
+| `2026-11-26` (Kamis `s/d 17:00`) | `normal_day` | **106** (`105`/`1`) | **0 (0,0%)** | 392 | `11,3%` / `17,0%` | 19,8% |
+
+- **Verifikasi Celah Batas `12:00–12:01 WIB`:** **`0` laga** jatuh di `12:00:01–12:00:59 WIB`. Hanya terdapat **`1` laga** di sekitar jendela batas ±30 menit, yaitu `const_id = 396059663` (*Japan WE League Women: Nagano Parceiro vs Urawa Red Diamonds*) tepat pada **`2026-11-23T12:00:00+07:00`** (Senin `12:00:00 WIB`), terklasifikasi presisi sebagai **`weekend`**. Laga `normal_day` pertama pada Senin dimulai pukul **`13:00:00 WIB`** (`2026-11-23T13:00:00+07:00`), sehingga jam `12:00–12:59 WIB` pada `normal_day` berjumlah `0` laga.
+- **Pola Jam Kickoff WIB (Puncak Aktivitas):**
+  - `weekend`: Terkonsentrasi kuat pada **18:00–23:59 WIB** (`582/870` = **66,9%**, puncak di `20:00–20:59 WIB` = `139` laga — jadwal sore Eropa).
+  - `normal_day`: Memiliki **dua puncak** — **17:00–23:59 WIB** (`230/496` = **46,4%**, Asia/Eropa sore) dan **00:00–02:59 WIB** (`169/496` = **34,1%**, puncak `02:00–02:59 WIB` = `101` laga — jadwal malam Eropa seperti UEFA Champions League & Championship!).
+- **Peringatan Cakupan Kalender (*Calendar Coverage Caveat*):** Dataset saat ini mencakup 5 hari kalender (`Minggu 22 Nov` s/d `Kamis 26 Nov 17:00 WIB`), sehingga **belum memuat sampel hari Jumat (`< 12:00` maupun `>= 12:00 WIB`) dan Sabtu penuh**. Tahap 2 & Tahap 3 wajib mencatat keterbatasan ini saat menggeneralisasi `weekend` (baru mewakili Minggu + Senin pagi WIB).
+- **Verifikasi Empiris Kebijakan `MIN_EVENTS_COUNT = 200` (Bagian 8):** Proporsi laga tidak likuid (`events_count < 200`) turun konsisten dari `16,4%–22,7%` (22–23 Nov) -> `10,8%` (24 Nov) -> `4,4%` (25 Nov) -> **`0,0%` (`0/106`) pada Kamis 26 Nov**.
+
+---
+
+### D. Komparasi Kualitas Pasar (`balanced`/`skewed`, `margin_pct`, `events_count`) & Temuan Konfounding Struktural
+
+| Metrik Kualitas Pasar & Likuiditas | All (`N=1.366`) | `weekend` (`N=870`) | `normal_day` (`N=496`) | `in_sample_prev` (`N=410`, wk) | `oos_weekend` (`N=460`) | `weekend` `full_complete` (`n=388`) | `normal_day` `full_complete` (`n=449`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `balanced` di `PRE_5H` | 109 (**7,98%**) | 58 (**6,67%**) | 51 (**10,28%**) | 53 (12,93%) | 5 (1,09%) | **13,66%** | **9,80%** |
+| `balanced` di `PRE_1H` | 111 (**8,13%**) | 56 (**6,44%**) | 55 (**11,09%**) | 51 (12,44%) | 5 (1,09%) | — | — |
+| `balanced` di `PRE_10M` | 164 (**12,01%**) | 100 (**11,49%**) | 64 (**12,90%**) | 76 (18,54%) | 24 (5,22%) | **20,10%** | **12,69%** |
+| Transisi `balanced->balanced->balanced` | 87 (6,37%) | 47 (5,40%) | 40 (8,06%) | 43 (10,49%) | 4 (0,87%) | — | — |
+| Transisi `skewed->skewed->balanced` | 65 (4,76%) | 48 (5,52%) | 17 (3,43%) | 28 (6,83%) | 20 (4,35%) | — | — |
+| Transisi `skewed->skewed->skewed` | 1.184 (86,68%) | 762 (87,59%) | 422 (85,08%) | 327 (79,76%) | 435 (94,57%) | — | — |
+| `margin_pct` main `PRE_5H` (med / mean) | `10,33` / `9,52%` | `10,33` / `9,60%` | `10,28` / `9,38%` | `9,53` / `9,04%` | `10,42` / `10,11%` | — | — |
+| `margin_pct` main `PRE_10M` (med / mean) | `10,35` / `9,38%` | `10,33` / `9,41%` | `10,37` / `9,33%` | `9,50` / `8,79%` | `10,44` / `9,96%` | — | — |
+| `events_count` (median / mean) | **`370`** / `566,2` | **`348`** / `518,9` | **`558`** / `649,2` | `677` / `713,1` | `339` / `345,7` | **`921`** | **`535`** |
+| `events_count < 200` (`%`) | 187 (13,69%) | 143 (**16,44%**) | 44 (**8,87%**) | 49 (11,95%) | 94 (20,43%) | — | — |
+
+> **[TEMUAN KRITIS — SIMPSON'S PARADOX / COMPOSITION CONFOUNDING PADA `weekend` vs `normal_day`]**
+> 1. **Secara agregat (`full_complete + prematch_only`)**, `normal_day` tampak **lebih banyak `balanced`** (`10,28%` vs `6,67%` di `PRE_5H`; `12,90%` vs `11,49%` di `PRE_10M`) dan **lebih likuid** (median `events_count = 558` vs `348`).
+> 2. **Penyebab Struktural:** Subset `weekend` memuat **`482` (`55,4%`) laga `prematch_only`** — didominasi `oos_weekend` (`n=460`, Minggu 22 Nov) yang berisi gelombang besar liga regional/divisi 3–4 Eropa & Asia (`Italy Serie D`: 28, `Greece League 3`: 20, `Spain Tercera RFEF`, `France Youth League`) dengan `balanced_5h` hanya **`1,09%`** (`5/460`), median `events_count = 339`, dan `ev < 200 = 20,43%`. Sebaliknya, `normal_day` terdiri dari **90,5% `full_complete`** (`449/496`), dipadati jadwal tengah pekan berprofil tinggi (`UEFA Champions League`, `UEFA Youth League`, `AFC Champions League Elite/2`, `England Championship`, `Italy Serie B`), serta terlindungi kebijakan `MIN_EVENTS_COUNT = 200`.
+> 3. **Pembalikan Arah Setelah Kontrol `full_complete`:** Ketika perbandingan dibatasi pada `full_complete` saja (`weekend n=388` vs `normal_day n=449`), **`weekend` berbalik jauh lebih `balanced` (`20,10%` vs `12,69%` di `PRE_10M`) dan jauh lebih likuid (median `events_count = 921` vs `535`)!**
+> 4. **Penyebab `skewed` Tetap Dominan Margin:** Sebanyak `89,3%` (`1.123/1.257`) label `skewed` di `PRE_5H` dan `87,2%` (`1.048/1.202`) di `PRE_10M` murni akibat `margin_pct > 7,0%` (`weekend` `5H`: `722/812` = 88,9%; `normal_day` `5H`: `401/445` = 90,1%).
+> 5. **Mandat untuk Tahap 2 & Tahap 3:** Setiap uji performa model `weekend` vs `normal_day` **WAJIB** diuji juga sensitivitasnya dengan kontrol stratifikasi (`balanced` vs `skewed`, `full_complete` vs `prematch_only`, `events_count >= 200`, serta `in_sample_prev` vs `oos_weekend` vs `oos_normal_day`) agar efek hari tidak tercampur dengan komposisi tier liga!
+
+---
+
+### E. Komparasi Dinamika Pergerakan (`movement_group` & `trajectory_pattern`): `weekend` vs `normal_day`
+
+#### 1. Distribusi `movement_group` Kumulatif (`PRE_5H -> PRE_10M`, pada `is_comparable_3pt = true`)
+| `movement_group` | All (`N=1.337`) | `weekend` (`N=859`) | `normal_day` (`N=478`) | Selisih (`normal_day - weekend`) | `in_sample_prev` (`n=404`) | `oos_weekend` (`n=455`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`giving_drop`** *(Favorit)* | **396** (29,62%) | **229** (26,66%) | **167** (34,94%) | **`+8,28 pp`** | 116 (28,71%) | 113 (24,84%) |
+| **`receiving_drop`** *(Underdog)* | **345** (25,80%) | **209** (24,33%) | **136** (28,45%) | **`+4,12 pp`** | 114 (28,22%) | 95 (20,88%) |
+| `dnb_home_drop` / `dnb_away_drop` | 54 / 47 (7,55%) | 34 / 28 (7,22%) | 20 / 19 (8,16%) | `+0,94 pp` | 18 / 20 (9,41%) | 16 / 8 (5,27%) |
+| `both_drop_*` *(terisolasi)* | **17** (1,27%) | 11 (1,28%) | 6 (1,26%) | `-0,02 pp` | 9 (2,23%) | 2 (0,44%) |
+| `unchanged` + `dnb_unchanged` | **431** (32,24%) | **314** (36,55%) | **117** (24,48%) | **`-12,07 pp`** | 111 (27,48%) | 203 (44,62%) |
+| `both_rose` + `dnb_both_rose` | **47** (3,52%) | 34 (3,96%) | 13 (2,72%) | `-1,24 pp` | 16 (3,96%) | 18 (3,96%) |
+
+- **Sinyal Struktural Kebal Konfounder (`giving_drop` di `normal_day`):** Bahkan setelah mengontrol `full_complete` saja (`normal_day` **35,73%** vs `weekend` **28,80%**) maupun `events_count >= 200` (`normal_day` **35,70%** vs `weekend` **27,54%**), frekuensi `giving_drop` pada hari biasa tetap secara konsisten lebih tinggi **`+7` s/d `+8 pp`** dibandingkan akhir pekan.
+- **Magnitudo & Asimetri Home/Away:**
+  - `giving_drop`: Median $\Delta_{5h\to 10m}$ di `normal_day` = **`0,110`** (`pct_drop = 5,98%`, $\Delta p^{\text{novig}} = +3,17$ pp; Home `68,3%` / `114` vs Away `31,7%` / `53`), lebih besar dibanding `weekend` = **`0,090`** (`pct_drop = 4,79%`, $\Delta p^{\text{novig}} = +2,66$ pp; Home `61,1%` / `140` vs Away `38,9%` / `89`).
+  - `receiving_drop`: Median $\Delta_{5h\to 10m}$ relatif seimbang (`normal_day` `0,075` / `4,02%` / `+2,20 pp` vs `weekend` `0,080` / `4,47%` / `+2,37 pp`), namun dominasi Away Underdog lebih kuat di `normal_day` (`73,5%` Away = `100/136`) dibanding `weekend` (`65,1%` Away = `136/209`).
+
+#### 2. Distribusi 4 Pola Trayektori (`trajectory_pattern`) pada `giving_drop` & `receiving_drop`
+| `trajectory_pattern` | All `giv+rec` (`n=741`) | `weekend` `giv` (`n=229`) | `weekend` `rec` (`n=209`) | `weekend` Total (`n=438`) | `normal_day` `giv` (`n=167`) | `normal_day` `rec` (`n=136`) | `normal_day` Total (`n=303`) | Kontrol `full_complete` (`wk` vs `nd`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| **`monotonic_drop`** | **160** (21,6%) | 41 (17,9%) | 38 (18,2%) | **79 (18,0%)** | **49 (29,3%)** | 32 (23,5%) | **81 (26,7%)** | `21,4%` vs **`26,1%`** |
+| **`late_lineup_drop`** | **311** (42,0%) | 101 (44,1%) | 93 (44,5%) | **194 (44,3%)** | 55 (32,9%) | 62 (45,6%) | **117 (38,6%)** | **`43,3%`** vs `39,5%` |
+| **`early_drop_hold`** | **210** (28,3%) | 69 (30,1%) | 59 (28,2%) | **128 (29,2%)** | 46 (27,5%) | 36 (26,5%) | **82 (27,1%)** | `21,9%` vs `26,4%` |
+| **`early_drop_rebound`** | **60** (8,1%) | 18 (7,9%) | 19 (9,1%) | **37 (8,4%)** | 17 (10,2%) | 6 (4,4%) | **23 (7,6%)** | `13,4%` vs `8,0%` |
+| *Ringkasan `active_late` vs `early_only`* | `471` vs `270` (`63,6%`) | `142` vs `87` (`62,0%`) | `131` vs `78` (`62,7%`) | `273` vs `165` (`62,3%`) | `104` vs `63` (`62,3%`) | `94` vs `42` (`69,1%`) | `198` vs `105` (`65,3%`) | `64,7%` vs `65,6%` |
+
+> **Sorotan Trayektori `weekend` vs `normal_day` untuk Tahap 2 (`quant-modeler`):**
+> 1. **`monotonic_drop` jauh lebih dominan di `normal_day` (`26,7%` vs `18,0%` di `weekend`; khusus `giving_drop`: `29,3%` vs `17,9%`, `+11,4 pp`)**, dan tetap bertahan setelah kontrol `full_complete` (`26,1%` vs `21,4%`) maupun `events_count >= 200` (`26,6%` vs `18,8%`). Ini mengindikasikan bahwa pasar hari biasa (*midweek*, lebih sedikit laga serentak) cenderung menyerap aliran *steam* Favorit secara bertahap dan berkelanjutan sejak 5 jam sebelum kickoff hingga menjelang kickoff.
+> 2. **`late_lineup_drop` lebih dominan di `weekend` (`44,3%` vs `38,6%` di `normal_day`)**, khususnya pada `giving_drop` (`44,1%` vs `32,9%`), selaras dengan padatnya jadwal akhir pekan di mana banyak pergerakan baru terkonsentrasi di 1 jam terakhir pasca-rilis susunan pemain.
+> 3. **`early_drop_hold` tetap merupakan fenomena pasar `skewed` di kedua tipe hari:** `127/128` (**99,2%**) di `weekend` dan `76/82` (**92,7%**) di `normal_day` berstatus `skewed` pada `PRE_10M` (total `203/210` = **96,7%**).
+
+---
+
+### F. Verifikasi Kesiapan Dataset Lokal (`pipeline_state/dataset_prematch_daytype.json`)
+
+- **Lokasi & Ukuran:** `pipeline_state/dataset_prematch_daytype.json` (**13,03 MB**, `1.366` objek dalam `matches[]` + `metadata` lengkap berisi audit populasi, deduplikasi, timing, jadwal WIB, batas `12:00`, serta profil lengkap `all`, `weekend`, `normal_day`, `in_sample_prev`, `out_of_sample_new`, `oos_weekend`, dan `oos_normal_day`).
+- **Kompatibilitas 100% dengan `src/analysis/prematch_drop.py`:** Telah diuji langsung via terminal (`load_trajectory_dataset_from_json`, `load_dataset_from_json`, `analyze_prematch_trajectories`, dan `analyze_prematch_drops` semuanya memuat `1.366` records dan mengeksekusi analisis tanpa error).
+- **Kebijakan Hemat Egress:** Tahap 2 (`quant-modeler`), Tahap 3 (`backtester-qa`), dan pengujian offline Tahap 4 **wajib membaca langsung dari `pipeline_state/dataset_prematch_daytype.json`** dan tidak perlu melakukan query ulang ke Supabase.
+
+
+---
+
+## 10. Ekspansi Dataset 1 Minggu Penuh (7/7 Hari WIB, `N = 2.059`) & Spesifikasi Variabel Baru Poin 4 (`drop_vs_rise`) (`data-analyst`)
+
+Bagian ini mendokumentasikan hasil ekstraksi **sekali tarik** (*single-pull*, 0 egress lanjutan) atas dataset **1 minggu penuh (7/7 hari kalender WIB: Minggu 22 Nov – Minggu 29 Nov 2026)** dari Supabase produksi per **`2026-11-29T11:36:35Z`** (`2026-11-29 18:36 WIB`), verifikasi pencabutan resmi `CALENDAR_COVERAGE_CAVEAT`, pembaruan profiling lintas `Overall / Weekend / Normal Day / True Prospective OOS (v3)`, distribusi granularitas tipis `delta_drop` per `0,02` & `0,03` poin, serta definisi matematis & audit mikrostruktur **Variabel Baru Poin 4: Pola Simetri vs Asimetri Naik-Turun Odds Kedua Sisi (`drop_vs_rise`)**.
+
+Seluruh dataset terstruktur disimpan secara lokal di **`pipeline_state/dataset_prematch_fullweek.json`** (**22,16 MB**, `2.059` pertandingan `external_api` True FT 90' lengkap 4-titik) dan **wajib menjadi sumber offline tunggal** untuk Tahap 2 (`quant-modeler`), Tahap 3 (`backtester-qa`), dan Tahap 4 (`python-programmer`).
+
+---
+
+### A. Audit Populasi 7 Hari Penuh, Pencabutan `CALENDAR_COVERAGE_CAVEAT`, & Integritas Data
+
+#### 1. Ringkasan Populasi, Split Historis 3 Era, & Kualitas Snapshot
+Ekstraksi menggunakan tepat dua query hemat egress: `list_finished_matches(score_source='external_api', dataset_completeness=('full_complete', 'prematch_only'), include_unlabeled=False)` dan `list_odds_snapshots(checkpoint_tags=['PRE_5H', 'PRE_1H', 'PRE_30M', 'PRE_10M'], const_ids=const_ids)`.
+
+| Metrik Audit Populasi (`external_api`, True FT 90') | Jumlah | `%` | Keterangan |
+| :--- | ---: | ---: | :--- |
+| Total pertandingan `finished` (`full_complete` + `prematch_only`) | **2.059** | 100,00% | **0** missing final score; **0** duplikasi `const_id`; **0** duplikasi semantik |
+| &nbsp;&nbsp;↳ **`full_complete`** (4 pre-match + terminal live) | **1.514** | **73,53%** | Melonjak dari `837` (61,3% di v2) menjadi `> 1.500` laga! |
+| &nbsp;&nbsp;↳ **`prematch_only`** (4 pre-match, 0 live) | **545** | 26,47% | Hanya bertambah `+16` laga dari v2 (`529 -> 545`) |
+| Lengkap 3-Titik (`PRE_5H`, `PRE_1H`, `PRE_10M`) & 4-Titik (`+PRE_30M`) | **2.059** | **100,00%** | `0` laga terbuang karena checkpoint tidak lengkap |
+| **Comparable 3-Titik Apple-to-Apple (`is_comparable_3pt = true`)** | **2.020** | **98,11%** | `1.347` (65,42%) `exact_same_main_line_all_3`; `599` (29,09%) `main_shifted_but_L5h_in_all_3`; `74` (3,59%) `main_shifted_other_3pt_overlap_line`; `2.017` juga hadir di `PRE_30M` |
+| &nbsp;&nbsp;↳ Subtotal langsung pada `L_5h` (`is_comparable_on_L5h = true`) | **1.946** | **94,51%** | Referensi paling ketat |
+| Non-comparable ekstrem (`no_3pt_overlap_shifted_far`) | **39** | 1,89% | `20` di `weekend` (1,38%), `19` di `normal_day` (3,13%); tetap disimpan untuk anti-*truncation bias* |
+| Raw baris `odds_snapshots` ditarik (`PRE_5H/1H/30M/10M`) | **24.592** | — | `PRE_5H`: 6.147 \| `PRE_1H`: 6.151 \| `PRE_30M`: 6.145 \| `PRE_10M`: 6.149 (`0` laga `> 3` baris, `0` multi-batch, `0` pelanggaran `is_main_balanced == 1`) |
+
+#### 2. Split Historis 3 Era (`v1` vs `v2` vs `v3 True Prospective OOS`)
+Dataset full-week (`N = 2.059`) merupakan **superset utuh 100%** dari benchmark v2 (`dataset_prematch_daytype.json`: seluruh `1.366/1.366` laga hadir, **`0` laga hilang**):
+
+| Penanda Split (`sample_split_era`) | Flag Boolean | Total (`N`) | Comparable (`N_comp`) | `weekend` (`N` / `N_comp`) | `normal_day` (`N` / `N_comp`) | `full_complete` / `prematch_only` |
+| :--- | :--- | ---: | ---: | ---: | ---: | :---: |
+| **`v1_in_sample`** *(ada di v1 `N=426`)* | `is_oos_vs_v1 = False` | **410** (19,9%) | **404** (20,0%) | `410` / `404` | `0` / `0` | `382` / `28` |
+| **`v2_oos_expansion`** *(baru di v2 `N=1.366`)* | `is_oos_vs_v1 = True`, `is_oos_vs_v2 = False` | **956** (46,4%) | **933** (46,2%) | `460` / `455` | `496` / `478` | `455` / `501` |
+| **`v3_prospective_oos`** *(baru pasca-v2 — **Kamis malam + Jumat–Sabtu–Minggu**)* | **`is_oos_vs_v2 = True`** *(alias `is_oos_new = True`)* | **693** (33,7%) | **683** (33,8%) | **`582` / `573`** | **`111` / `110`** | **`677` / `16`** (`97,7%` fc!) |
+| **Total 1 Minggu Penuh (`fullweek`)** | `is_oos_vs_v1 = 1.649` | **2.059** | **2.020** | **1.452 / 1.432** (70,5%) | **607 / 588** (29,5%) | **1.514 / 545** |
+
+#### 3. Verifikasi Cakupan 7/7 Hari WIB & Pencabutan Resmi `CALENDAR_COVERAGE_CAVEAT`
+> **[STATUS GUARDRAIL KALENDER — RESMI TERANGKAT]**
+> Hasil eksekusi `evaluate_calendar_coverage_guardrail()` dan `compare_day_types_trajectories()` pada `pipeline_state/dataset_prematch_fullweek.json` mengonfirmasi:
+> - **`calendar_coverage_caveat = False`** (`calendar_coverage_caveat_banner = None`)
+> - **`observed_wib_weekdays = [0, 1, 2, 3, 4, 5, 6]`** (`missing_wib_weekdays = []`, `missing_friday_or_saturday = False`)
+> - **Rentang Kickoff WIB:** `2026-11-22T05:00:00+07:00` (Minggu) s.d. `2026-11-29T16:15:00+07:00` (Minggu) — mencakup **7/7 hari WIB penuh** (Senin: `220`, Selasa: `166`, Rabu: `136`, Kamis: `155`, Jumat: `196`, Sabtu: `194`, Minggu: `992`).
+> *(Catatan: Meskipun `CALENDAR_COVERAGE_CAVEAT` telah resmi terangkat, peringatan `OVERFIT_RISK` multi-minggu tetap berlaku secara metodologis hingga akumulasi beberapa siklus akhir pekan tercapai.)*
+
+| Tanggal & Hari WIB | `day_type` | `N` (`fc`/`po`) | `oos_v2` | `ev < 200` (`%`) | Median `events` | `bal` `5H` / `10M` | `unchanged` (`%` comp) |
+| :--- | :--- | ---: | ---: | ---: | ---: | :---: | ---: |
+| `2026-11-22` (Minggu) | `weekend` | **738** (`278`/`460`) | 0 | 121 (16,4%) | 346,0 | `5,6%` / `10,7%` | 37,9% |
+| `2026-11-23` (Senin `<= 12:00`) | `weekend` | **132** (`110`/`22`) | 0 | 22 (16,7%) | 546,5 | `12,9%` / `15,9%` | 29,2% |
+| `2026-11-23` (Senin `> 12:00`) | `normal_day` | **88** (`77`/`11`) | 0 | 20 (22,7%) | 323,5 | `4,5%` / `8,0%` | 34,9% |
+| `2026-11-24` (Selasa) | `normal_day` | **166** (`162`/`4`) | 0 | 18 (10,8%) | 643,0 | `12,0%` / `11,4%` | 27,2% |
+| `2026-11-25` (Rabu) | `normal_day` | **136** (`105`/`31`) | 0 | 6 (4,4%) | 967,0 | `11,0%` / `14,7%` | 18,0% |
+| `2026-11-26` (Kamis) | `normal_day` | **155** (`152`/`3`) | 49 | **0 (0,0%)** | 337,0 | `10,3%` / `14,2%` | 20,8% |
+| `2026-11-27` (Jumat `< 12:00`) | `normal_day` | **62** (`61`/`1`) | **62** | **0 (0,0%)** | **1.184,0** | **`54,8%` / `58,1%`** | **11,3%** |
+| `2026-11-27` (Jumat `>= 12:00`) | `weekend` | **134** (`133`/`1`) | **134** | **0 (0,0%)** | 324,0 | `1,5%` / `3,0%` | 26,9% |
+| `2026-11-28` (Sabtu) | `weekend` | **194** (`189`/`5`) | **194** | **0 (0,0%)** | 698,0 | `9,3%` / `7,7%` | 31,2% |
+| `2026-11-29` (Minggu `s/d 16:15`) | `weekend` | **254** (`247`/`7`) | **254** | **1 (0,4%)** | 661,5 | `13,4%` / `15,4%` | 30,3% |
+
+- **Verifikasi Batas `12:00–12:01 WIB` pada Senin & Jumat:** **`0` laga** jatuh di sub-menit `12:00:01–12:00:59 WIB`. Ditemukan tepat **`3` laga** di jendela ±30 menit batas (`11:30–12:30 WIB`), semuanya terklasifikasi presisi oleh `classify_day_type_wib`:
+  1. `396059663` (`2026-11-23T12:00:00+07:00`, Senin `12:00:00 WIB`, *Japan WE League Women*) -> **`weekend`**
+  2. `397370756` (`2026-11-27T11:30:00+07:00`, Jumat `11:30:00 WIB`, *Japan Regional Champions League*) -> **`normal_day`**
+  3. `397362941` (`2026-11-27T12:30:00+07:00`, Jumat `12:30:00 WIB`, *India Bangalore Super Division*) -> **`weekend`**
+- **Temuan Kontekstual Jadwal Jumat `< 12:00 WIB` (`normal_day`, `n = 62`):** Slot ini didominasi oleh jadwal **Kamis malam Eropa — UEFA Europa League (`18` laga) & UEFA Conference League (`18` laga)** yang berlangsung pada pukul `00:45–03:00 WIB` Jumat dini hari, sehingga menghasilkan median `events_count = 1.184` dan rasio `balanced` tertinggi sepanjang minggu (`54,8%` di `5H`, `58,1%` di `10M`) serta `unchanged` terendah (`11,3%`). Sebaliknya, Jumat `>= 12:00 WIB` (`weekend`, `n = 134`) didominasi liga divisi bawah/regional (`bal_10m = 3,0%`, median `events_count = 324`).
+- **Verifikasi Konsistensi `MIN_EVENTS_COUNT = 200`:** Pada seluruh `693` laga True Prospective OOS (`is_oos_vs_v2 = True`), `99,86%` (`692/693`) memiliki `events_count >= 200`; hanya **`1` laga** (`397640970`, *Singapore Championship Div 1*, `ev = 139`) di bawah 200.
+
+#### 4. Audit Integritas Data & Invarian Matematis (Seluruh `N = 2.059`)
+| Pemeriksaan Integritas | Hasil | Status |
+| :--- | :---: | :---: |
+| Duplikasi `const_id` / duplikasi semantik `(home, away, kickoff_ts)` | `0` / `0` | **LOLOS** |
+| Duplikasi `odds_snapshots` (`> 3` baris / multi-batch / `is_main_balanced != 1`) | `0` / `0` / `0` | **LOLOS** |
+| Nilai `null`/kosong pada seluruh 26 kolom inti (`const_id` s/d `sample_split_era`) | **`0`** | **LOLOS** |
+| Pelanggaran urutan kronologis 3-titik ($t_{5h} < t_{1h} < t_{10m}$) & 4-titik ($+t_{30m}$) | `0` / `0` | **LOLOS** |
+| Pelanggaran aditivitas $\Delta_{5h\to 1h} + \Delta_{1h\to 10m} = \Delta_{5h\to 10m}$ | `0` | **LOLOS** |
+| Pelanggaran invarian probabilitas no-vig ($p_H + p_A = 1$, $0 < p < 1$) | `0` / `0` | **LOLOS** |
+| Pelanggaran arah $\Delta p^{\text{novig}} > 0$ pada `giving_drop` (`604`) & `receiving_drop` (`559`) | **`0 / 1.163`** (100% konsisten) | **LOLOS** |
+| Pelanggaran aljabar, null tak terduga, & partisi eksaustif `drop_vs_rise` (`cum/seg1/seg2`) | `0` / `0` / `0` | **LOLOS** |
+| Median timing capture (`lead_5h` / `lead_1h` / `lead_30m` / `lead_10m`) | `299,33` / `59,47` / `29,50` / `9,53` mnt | **BERSIH** |
+| Median jeda segmen (`gap_5h_1h` / `gap_1h_10m` / `gap_5h_10m`) | `239,92` / `49,90` / `289,77` mnt | **BERSIH** |
+| Kualitas FT 90' (`avg_goals` / `0-0%`) | **`2,951` gol** / **`5,88%`** (`121/2.059`) | **VALID FT 90'** |
+
+- **Distribusi `ft_provider` (`N = 2.059`):** `1xbet_results` (`1.452`, 70,5%), `flashscore` (`472`, 22,9%), `1xbet_search` (`52`, 2,5%), `espn_original` (`46`, 2,2%), `fotmob` (`21`, 1,0%), `manual_user` (`16`, 0,8%).
+- **Anomali Minor Historis (0 Anomali Baru di OOS v2):** Seluruh `3` laga `lead_10m < 0` (`-0,03` s/d `-0,09` mnt), `5` laga `lead_10m > 30` mnt (maks `99,71` mnt), dan `5` laga `main_margin > 13%` (maks `17,36%`) berasal dari batch awal `22–24 Nov 2026`. Pada seluruh `693` laga baru `is_oos_vs_v2`, tercatat **`0` anomali timing maupun margin ekstrem**.
+
+---
+
+### B. Komparasi Profil Populasi 4 Irisan Utama (`Overall` / `Weekend` / `Normal Day` / `OOS v2`) & Pembaruan Konfounding
+
+#### 1. Kualitas Pasar, Likuiditas, & Skor FT 90'
+| Metrik Kualitas Pasar | **Overall** (`N=2.059`) | **`weekend`** (`N=1.452`) | **`normal_day`** (`N=607`) | **`oos_vs_v2`** (`N=693`) | `wk_fc` (`n=957`) | `nd_fc` (`n=557`) | `oos_v2_wk` (`n=582`) | `oos_v2_nd` (`n=111`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `full_complete` (`%`) | 1.514 (73,5%) | 957 (65,9%) | 557 (91,8%) | **677 (97,7%)** | 957 (100%) | 557 (100%) | 569 (97,8%) | 108 (97,3%) |
+| `prematch_only` (`%`) | 545 (26,5%) | 495 (34,1%) | 50 (8,2%) | 16 (2,3%) | 0 | 0 | 13 (2,2%) | 3 (2,7%) |
+| `events_count` (med / mean) | `407` / `604,2` | `385` / `578,8` | `556` / `665,0` | `543` / `679,3` | **`653`** / `695,8` | `543` / `663,4` | `540,5` / `668,5` | `549` / `735,9` |
+| `events_count < 200` (`%`) | 188 (9,13%) | 144 (9,92%) | 44 (7,25%) | **1 (0,14%)** | 47 (4,91%) | 37 (6,64%) | 1 (0,17%) | 0 (0,00%) |
+| `balanced` di `PRE_5H` | 201 (9,76%) | 112 (7,71%) | 89 (**14,66%**) | 92 (13,28%) | 107 (11,18%) | 82 (**14,72%**) | 54 (9,28%) | **38 (34,23%)** |
+| `balanced` di `PRE_1H` | 205 (9,96%) | 111 (7,64%) | 94 (15,49%) | 94 (13,56%) | — | — | 55 (9,45%) | 39 (35,14%) |
+| `balanced` di `PRE_10M` | 262 (12,72%) | 158 (10,88%) | 104 (**17,13%**) | 98 (14,14%) | 136 (14,21%) | 97 (**17,41%**) | 58 (9,97%) | **40 (36,04%)** |
+| `margin_pct` main `5H` (med / mean) | `10,33` / `9,39%` | `10,33` / `9,52%` | `9,84` / `9,08%` | `10,19` / `9,12%` | — | — | `10,33` / `9,38%` | `9,30` / `7,75%` |
+| `margin_pct` main `10M` (med / mean) | `10,33` / `9,31%` | `10,37` / `9,41%` | `10,33` / `9,06%` | `10,33` / `9,16%` | — | — | `10,37` / `9,41%` | `9,32` / `7,82%` |
+| FT `avg_goals` / `0-0%` | `2,951` / `5,88%` | `2,983` / `5,92%` | `2,876` / `5,77%` | `3,019` / `5,77%` | — | — | `3,012` / `5,50%` | `3,054` / `7,21%` |
+
+- **Pembaruan Audit Konfounding (`full_complete` > 1.500):**
+  1. Berbeda dari v2 (ketika `weekend_full_complete` hanya `n=388` dari Minggu 22 Nov yang top-heavy sehingga `bal_10m = 20,1%`), setelah masuknya Jumat siang–malam (`bal_10m = 3,0%`), Sabtu (`7,7%`), dan Minggu 29 Nov (`15,4%`), pada kontrol `full_complete` kini **`normal_day` memiliki proporsi `balanced` lebih tinggi (`17,41%` vs `14,21%`)** berkat konsentrasi Liga Europa/Conference League (Jumat dini hari WIB) & Liga Champions (Selasa–Rabu), sementara **`weekend_full_complete` tetap unggul pada median `events_count` (`653` vs `543`)**.
+  2. Penyebab `skewed` tetap didominasi murni oleh `margin_pct > 7,0%`: **`89,8%` (`1.669/1.858`)** di `PRE_5H` dan **`87,8%` (`1.577/1.797`)** di `PRE_10M` hanya karena margin (bukan `odds_diff > 0,25`).
+  3. Transisi 3-titik (`Overall`, `N = 2.059`): `skewed->skewed->skewed` **1.765** (85,72%), `balanced->balanced->balanced` **163** (7,92%), `skewed->skewed->balanced` **79** (3,84%), `balanced->balanced->skewed` **28** (1,36%), `skewed->balanced->balanced` **14** (0,68%), `balanced->skewed->balanced` **6** (0,29%), `balanced->skewed->skewed` **4** (0,19%).
+
+#### 2. Dinamika Pergerakan (`movement_group`, `main_line_shift_pattern`, & `trajectory_pattern`)
+| `movement_group` (Kumulatif `5H->10M`) | **Overall** (`N_c=2.020`) | **`weekend`** (`N_c=1.432`) | **`normal_day`** (`N_c=588`) | **`oos_vs_v2`** (`N_c=683`) | Segmen 1 (`5H->1H`) | Segmen 2 (`1H->10M`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`giving_drop`** *(Favorit)* | **604 (29,90%)** | **402 (28,07%)** | **202 (34,35%)** | **208 (30,45%)** | 446 (22,08%) | 424 (20,99%) |
+| **`receiving_drop`** *(Underdog)* | **559 (27,67%)** | **381 (26,61%)** | **178 (30,27%)** | **214 (31,33%)** | 404 (20,00%) | 424 (20,99%) |
+| `dnb_home_drop` / `dnb_away_drop` | 76 / 79 (7,67%) | 54 / 54 (7,54%) | 22 / 25 (7,99%) | 22 / 32 (7,91%) | 59 / 51 (5,45%) | 60 / 63 (6,09%) |
+| `both_drop_*` *(terisolasi)* | **24 (1,19%)** | 16 (1,12%) | 8 (1,36%) | 7 (1,02%) | 10 (0,50%) | 19 (0,94%) |
+| `unchanged` + `dnb_unchanged` | **620 (30,69%)** | **485 (33,87%)** | **135 (22,96%)** | **189 (27,67%)** | 1.046 (51,78%) | 966 (47,82%) |
+| `both_rose` + `dnb_both_rose` | **58 (2,87%)** | 40 (2,79%) | 18 (3,06%) | 11 (1,61%) | 4 (0,20%) | 64 (3,17%) |
+
+- **Pola Pergeseran `main_balanced_line` (`N = 2.059`):** `no_shift` **1.347** (65,42%), `late_shift_only` **332** (16,12%), `early_shift_only` **274** (13,31%), `shift_rebound_opposite` **71** (3,45%), `two_stage_same_dir` **35** (1,70%).
+- **Ketahanan Sinyal Struktural `normal_day` vs `weekend`:**
+  1. **`giving_drop` pada `normal_day` konsisten lebih tinggi `+5,5` s/d `+6,3 pp`** di seluruh kontrol: Agregat `34,35%` vs `28,07%` (`+6,28 pp`), kontrol `full_complete` `35,13%` vs `29,62%` (`+5,51 pp`), kontrol `events_count >= 200` `34,92%` vs `28,66%` (`+6,26 pp`). Median penurunan `giving_drop` di `normal_day` juga lebih besar (`0,110` / `5,82%` / `+2,95 pp` no-vig) dibanding `weekend` (`0,090` / `4,66%` / `+2,41 pp`).
+  2. **Asimetri Home/Away:** Pada `giving_drop`, Favorit Home mendominasi (`65,9%` Overall: `64,9%` `weekend`, `67,8%` `normal_day`, `69,2%` `oos_vs_v2`). Sebaliknya pada `receiving_drop`, Underdog Away mendominasi (`66,9%` Overall: `65,4%` `weekend`, `70,2%` `normal_day`, `64,5%` `oos_vs_v2`).
+
+| `trajectory_pattern` (`giv + rec`) | **Overall** (`n=1.163`) | `Overall giv` (`604`) | `Overall rec` (`559`) | **`weekend`** (`n=783`) | **`normal_day`** (`n=380`) | **`oos_vs_v2`** (`n=422`) | `% skewed` (`10M`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`monotonic_drop`** | **261 (22,4%)** | 138 (22,8%) | 123 (22,0%) | 150 (19,2%) | **111 (29,2%)** | 101 (23,9%) | 74,7% |
+| **`late_lineup_drop`** | **488 (42,0%)** | 245 (40,6%) | 243 (43,5%) | **346 (44,2%)** | 142 (37,4%) | 177 (41,9%) | 84,6% |
+| **`early_drop_hold`** | **323 (27,8%)** | 167 (27,6%) | 156 (27,9%) | 225 (28,7%) | 98 (25,8%) | 113 (26,8%) | **96,0%** |
+| **`early_drop_rebound`** | **91 (7,8%)** | 54 (8,9%) | 37 (6,6%) | 62 (7,9%) | 29 (7,6%) | 31 (7,3%) | 79,1% |
+
+> **Konfirmasi Pola Trayektori 7 Hari:** Dominasi **`monotonic_drop` di `normal_day` (`29,2%` vs `19,2%` di `weekend`, `+10,0 pp`)**, dominasi **`late_lineup_drop` di `weekend` (`44,2%` vs `37,4%`)**, serta karakter **`early_drop_hold` sebagai fenomena pasar `skewed` (`310/323` = `96,0%`)** seluruhnya terkonfirmasi utuh pada dataset 7 hari penuh (termasuk pada kontrol `full_complete`: `monotonic_drop` `28,7%` vs `20,9%`).
+
+---
+
+### C. Distribusi Granularitas Tipis `delta_drop` (Rentang Sempit per `0,02` & `0,03` Poin)
+
+Dengan populasi `giving_drop = 604` dan `receiving_drop = 559` (total `1.163` penurunan satu-sisi non-DNB), seluruh bin sempit kini memiliki kepadatan sampel yang memadai untuk eksplorasi *threshold* dan *optimal narrow range* di Tahap 2 (`quant-modeler`).
+
+#### 1. Kuantil Halus `delta_drop` (`PRE_5H -> PRE_10M`, plus `seg1` & `seg2`)
+| Kelompok & Irisan | `n` | `min` | `p10` | `p25` | **`median`** | `mean` | `p75` | `p90` | `max` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `giving_drop` — **Overall** (`cum`) | 604 | `0,002` | `0,020` | `0,050` | **`0,090`** | `0,122` | `0,170` | `0,269` | `0,650` |
+| &nbsp;&nbsp;↳ `weekend` / `normal_day` / `oos_vs_v2` | `402` / `202` / `208` | `0,005`/`0,002`/`0,007` | `0,020`/`0,020`/`0,020` | `0,049`/`0,052`/`0,050` | **`0,090` / `0,110` / `0,080`** | `0,116`/`0,134`/`0,114` | `0,170`/`0,187`/`0,160` | `0,249`/`0,280`/`0,228` | `0,650`/`0,580`/`0,540` |
+| `receiving_drop` — **Overall** (`cum`) | 559 | `0,004` | `0,020` | `0,040` | **`0,080`** | `0,107` | `0,150` | `0,220` | `0,640` |
+| &nbsp;&nbsp;↳ `weekend` / `normal_day` / `oos_vs_v2` | `381` / `178` / `214` | `0,004`/`0,010`/`0,004` | `0,020`/`0,018`/`0,021` | `0,040`/`0,030`/`0,044` | **`0,080` / `0,085` / `0,094`** | `0,103`/`0,114`/`0,113` | `0,140`/`0,163`/`0,162` | `0,216`/`0,230`/`0,221` | `0,550`/`0,640`/`0,434` |
+| Segmen 1 (`5H->1H`): `giving` / `receiving` | `446` / `404` | `0,001` / `0,001` | — | `0,030` / `0,023` | **`0,070` / `0,060`** | — | `0,140` / `0,110` | — | `0,580` / `0,430` |
+| Segmen 2 (`1H->10M`): `giving` / `receiving` | `424` / `424` | `0,003` / `0,002` | — | `0,050` / `0,040` | **`0,080` / `0,080`** | — | `0,143` / `0,130` | — | `0,530` / `0,550` |
+
+#### 2. Distribusi Frekuensi Granularitas `0,02` Poin (`cum`: `PRE_5H -> PRE_10M`)
+| Rentang `delta_drop` (`0,02`) | `All giv` (`604`) | `All rec` (`559`) | `wk giv` (`402`) | `wk rec` (`381`) | `nd giv` (`202`) | `nd rec` (`178`) | `oos2 giv` (`208`) | `oos2 rec` (`214`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `[0,00, 0,02)` | 53 (8,8%) | 55 (9,8%) | 34 | 37 | 19 | 18 | 12 | 13 |
+| `[0,02, 0,04)` | 63 (10,4%) | **83 (14,8%)** | 43 | 55 | 20 | 28 | 22 | 32 |
+| `[0,04, 0,06)` | 62 (10,3%) | 54 (9,7%) | 47 | 40 | 15 | 14 | 29 | 22 |
+| **`[0,06, 0,08)`** | **87 (14,4%)** | **71 (12,7%)** | **62** | 48 | **25** | 23 | **35** | 25 |
+| `[0,08, 0,10)` | 54 (8,9%) | 44 (7,9%) | 40 | 32 | 14 | 12 | 23 | 16 |
+| `[0,10, 0,12)` | 41 (6,8%) | 47 (8,4%) | 24 | 35 | 17 | 12 | 10 | 21 |
+| `[0,12, 0,14)` | 33 (5,5%) | 45 (8,1%) | 22 | 31 | 11 | 14 | 12 | 15 |
+| `[0,14, 0,16)` | 33 (5,5%) | 32 (5,7%) | 19 | 24 | 14 | 8 | 11 | 14 |
+| `[0,16, 0,18)` | 35 (5,8%) | 25 (4,5%) | 24 | 16 | 11 | 9 | 12 | 10 |
+| `[0,18, 0,20)` | 24 (4,0%) | 28 (5,0%) | 14 | 17 | 10 | 11 | 6 | 14 |
+| `[0,20, 0,22)` | 27 (4,5%) | 16 (2,9%) | 16 | 8 | 11 | 8 | 13 | 8 |
+| `[0,22, 0,24)` | 15 (2,5%) | 11 (2,0%) | 12 | 7 | 3 | 4 | 3 | 6 |
+| `>= 0,24` | 77 (12,7%) | 48 (8,6%) | 45 | 31 | 32 | 17 | 20 | 18 |
+
+#### 3. Distribusi Frekuensi Granularitas `0,03` Poin (`cum`: `PRE_5H -> PRE_10M`)
+| Rentang `delta_drop` (`0,03`) | `All giv` (`604`) | `All rec` (`559`) | `wk giv` (`402`) | `wk rec` (`381`) | `nd giv` (`202`) | `nd rec` (`178`) | `oos2 giv` (`208`) | `oos2 rec` (`214`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `[0,00, 0,03)` | 90 (14,9%) | **104 (18,6%)** | 56 | 67 | 34 | 37 | 23 | 26 |
+| `[0,03, 0,06)` | 88 (14,6%) | 88 (15,7%) | 68 | 65 | 20 | 23 | 40 | 41 |
+| **`[0,06, 0,09)`** | **108 (17,9%)** | **96 (17,2%)** | **76** | 66 | 32 | 30 | **47** | 34 |
+| `[0,09, 0,12)` | 74 (12,3%) | 66 (11,8%) | 50 | 49 | 24 | 17 | 21 | 28 |
+| `[0,12, 0,15)` | 49 (8,1%) | 58 (10,4%) | 32 | 41 | 17 | 17 | 20 | 22 |
+| `[0,15, 0,18)` | 52 (8,6%) | 44 (7,9%) | 33 | 30 | 19 | 14 | 15 | 17 |
+| `[0,18, 0,21)` | 32 (5,3%) | 37 (6,6%) | 19 | 20 | 13 | 17 | 9 | 18 |
+| `[0,21, 0,24)` | 34 (5,6%) | 18 (3,2%) | 23 | 12 | 11 | 6 | 13 | 10 |
+| `>= 0,24` | 77 (12,7%) | 48 (8,6%) | 45 | 31 | 32 | 17 | 20 | 18 |
+
+---
+
+### D. Spesifikasi & Profiling Mendalam Variabel Baru Poin 4: Simetri vs Asimetri Naik-Turun Odds (`drop_vs_rise`)
+
+#### 1. Definisi Formal & Dekomposisi Aljabar (Kelengkungan Harmonik $1/O$ vs Perubahan Margin Bandar)
+Untuk setiap perspektif waktu $p \in \{\text{cum}\ (5\text{H}\to 10\text{M}),\ \text{seg1}\ (5\text{H}\to 1\text{H}),\ \text{seg2}\ (1\text{H}\to 10\text{M})\}$ pada line *apple-to-apple* identik `ref_handicap_line` ($L_{\text{ref}} \ne 0$), ketika tepat satu sisi mengalami penurunan odds (`movement_group` $\in \{\text{giving\_drop}, \text{receiving\_drop}\}$ sehingga `delta_drop > 0` dan `delta_opp_rise >= 0`):
+
+| Variabel | Rumus Eksak | Deskripsi & Makna Pasar |
+| :--- | :--- | :--- |
+| `delta_drop` | $O_{\text{start}}(d) - O_{\text{end}}(d) > 0$ | Besaran penurunan poin odds pada sisi yang turun $d$ (contoh `0,05` = 5 poin). |
+| `delta_opp_rise` | $O_{\text{end}}(u) - O_{\text{start}}(u) \ge 0$ | Besaran kenaikan poin odds pada sisi lawan $u$. |
+| `asymmetry_diff` | $\Delta_{\text{opp\_rise}} - \Delta_{\text{drop}}$ | `> 0`: kenaikan lawan lebih besar; `< 0`: penurunan lebih besar; `≈ 0`: simetris. |
+| `asymmetry_ratio` | $\Delta_{\text{opp\_rise}} / \Delta_{\text{drop}}$ | Rasio respons kenaikan lawan per 1 poin penurunan sisi turun (`1,0` = persis simetris). |
+| `margin_delta_pp` | $m_{\text{end}}(\%) - m_{\text{start}}(\%)$ | Perubahan overround margin bandar (*percentage points*): `> 0` ekspansi vig, `< 0` kompresi vig. |
+| `odds_start_gap_opp_minus_drop` | $O_{\text{start}}(u) - O_{\text{start}}(d)$ | `> 0` bila sisi turun awalnya punya odds lebih pendek (lebih favorit secara odds); `< 0` bila lebih panjang. |
+| `expected_opp_rise_iso_margin` | $\left(\frac{1}{O_{d,0}} + \frac{1}{O_{u,0}} - \frac{1}{O_{d,1}}\right)^{-1} - O_{u,0}$ | Kenaikan lawan **teoretis** jika margin bandar tetap konstan ($m_{\text{end}} = m_{\text{start}}$). Secara orde pertama: $\Delta_{\text{opp\_rise}}^{\text{iso}} / \Delta_{\text{drop}} \approx (O_{u,0}/O_{d,0})^2$. |
+| `harmonic_asymmetry_diff` | $\Delta_{\text{opp\_rise}}^{\text{iso-margin}} - \Delta_{\text{drop}}$ | Komponen asimetri murni akibat **kelengkungan harmonik $1/O$** ketika $O_{d,0} \ne O_{u,0}$. |
+| `margin_driven_asymmetry_diff` | $\Delta_{\text{opp\_rise}} - \Delta_{\text{opp\_rise}}^{\text{iso-margin}}$ | Komponen asimetri murni akibat **perubahan margin bandar** (identitas eksak: `harmonic + margin_driven = asymmetry_diff`). |
+| **`drop_rise_pattern`** *(utama `eps = 0,01`; plus sensitivitas `0,005` & `0,02`)* | • **`equal_sym`**: $\|\Delta_{\text{opp\_rise}} - \Delta_{\text{drop}}\| \le \varepsilon$<br>• **`drop_gt_rise`**: $\Delta_{\text{drop}} - \Delta_{\text{opp\_rise}} > \varepsilon$<br>• **`rise_gt_drop`**: $\Delta_{\text{opp\_rise}} - \Delta_{\text{drop}} > \varepsilon$ | Partisi eksaustif 3-kelas (guard floating-point `1e-9` agar batas tepat `0,0100` selalu terklasifikasi deterministik ke `equal_sym`). |
+
+#### 2. Distribusi `drop_rise_pattern` Lintas Perspektif, Peran, Hari, & Sensitivitas `eps`
+| Irisan & Perspektif (`eps = 0,01` utama) | `n` | **`equal_sym`** | **`drop_gt_rise`** | **`rise_gt_drop`** | Sensitivitas `eps=0,005` (`eq`/`d>r`/`r>d`) | Sensitivitas `eps=0,02` (`eq`/`d>r`/`r>d`) |
+| :--- | ---: | ---: | ---: | ---: | :---: | :---: |
+| **Overall — `cum` (`5H->10M`) All** | **1.163** | **591 (50,8%)** | **126 (10,8%)** | **446 (38,3%)** | `25,0%` / `23,3%` / `51,7%` | `63,4%` / `7,4%` / `29,2%` |
+| &nbsp;&nbsp;↳ Overall `cum` — `giving_drop` | 604 | 302 (50,0%) | 63 (10,4%) | 239 (39,6%) | `22,8%` / `25,8%` / `51,3%` | `62,4%` / `7,3%` / `30,3%` |
+| &nbsp;&nbsp;↳ Overall `cum` — `receiving_drop` | 559 | 289 (51,7%) | 63 (11,3%) | 207 (37,0%) | `27,4%` / `20,6%` / `52,1%` | `64,4%` / `7,5%` / `28,1%` |
+| **Overall — `seg1` (`5H->1H`) All** | **850** | **542 (63,8%)** | **65 (7,6%)** | **243 (28,6%)** | `34,2%` / `20,6%` / `45,2%` | `76,2%` / `4,8%` / `18,9%` |
+| &nbsp;&nbsp;↳ `seg1` — `giving` / `receiving` | `446`/`404` | `63,7%` / `63,9%` | `7,8%` / `7,4%` | `28,5%` / `28,7%` | — | — |
+| **Overall — `seg2` (`1H->10M`) All** | **848** | **385 (45,4%)** | **132 (15,6%)** | **331 (39,0%)** | `19,8%` / `28,3%` / `51,9%` | `59,9%` / `10,8%` / `29,2%` |
+| &nbsp;&nbsp;↳ `seg2` — `giving` / `receiving` | `424`/`424` | `43,4%` / `47,4%` | `15,1%` / `16,0%` | `41,5%` / `36,6%` | — | — |
+| **`weekend` — `cum` All** (`giv`/`rec`: `402`/`381`) | **783** | **405 (51,7%)** | **77 (9,8%)** | **301 (38,4%)** | `25,8%` / `22,6%` / `51,6%` | `63,9%` / `6,8%` / `29,4%` |
+| &nbsp;&nbsp;↳ `weekend` `cum` — `giving` / `receiving` | `402`/`381` | `51,5%` / `52,0%` | `9,5%` / `10,2%` | `39,1%` / `37,8%` | — | — |
+| **`normal_day` — `cum` All** (`giv`/`rec`: `202`/`178`) | **380** | **186 (48,9%)** | **49 (12,9%)** | **145 (38,2%)** | `23,4%` / `24,7%` / `51,8%` | `62,4%` / `8,7%` / `28,9%` |
+| &nbsp;&nbsp;↳ `normal_day` `cum` — `giving` / `receiving` | `202`/`178` | `47,0%` / `51,1%` | `12,4%` / `13,5%` | `40,6%` / `35,4%` | — | — |
+| **`oos_vs_v2` — `cum` All** (`giv`/`rec`: `208`/`214`) | **422** | **212 (50,2%)** | **58 (13,7%)** | **152 (36,0%)** | `22,7%` / `27,3%` / `50,0%` | `64,2%` / `9,0%` / `26,8%` |
+| &nbsp;&nbsp;↳ `oos_vs_v2` `cum` — `giving` / `receiving` | `208`/`214` | `53,8%` / `46,7%` | `12,0%` / `15,4%` | `34,1%` / `37,9%` | — | — |
+
+- **Kasus Ekstrem Lawan Dibekukan Total (`delta_opp_rise == 0`):** Sangat langka — hanya **`5` laga (`0,43%`)** di `cum` (`4` `giving_drop`, `1` `receiving_drop`; seluruhnya pasar `skewed`, misalnya *Brunei Super League* `dd=0,10, dr=0,00, dm=+3,72 pp`, *Spain Regional* `dd=0,11, dr=0,00, dm=+3,79 pp`, *Georgia National League 2* `dd=0,14, dr=0,00, dm=+3,69 pp`, *Russia Premier League* `dd=0,089, dr=0,00, dm=+2,72 pp`).
+
+#### 3. Profiling Hubungan Aljabar dengan `margin_delta_pp`, `O_start`, & Paradoks Mikrostruktur `balanced` vs `skewed`
+| Kelas (`Overall cum`, `eps = 0,01`) | `n` (`%`) | Med `dd` / `dr` | Med `asym_diff` (`ratio`) | `margin_delta_pp` (med / mean \| `% up` / `% dn`) | Med `O_d0` vs `O_u0` (`% shorter` / `% longer`) | Mean `harmonic_asym` | Mean `margin_driven_asym` |
+| :--- | ---: | :---: | :---: | :---: | :---: | ---: | ---: |
+| **`equal_sym`** | 591 (50,8%) | `0,050` / `0,050` | `0,000` (`1,000`) | `+0,01` / `+0,02 pp` (`30,8%` / `21,5%`) | `1,850` vs `1,790` (`30,3%` / `62,8%`) | `+0,0012` | `-0,0011` |
+| **`drop_gt_rise`** | 126 (10,8%) | `0,140` / `0,086` | `-0,035` (`0,738`) | **`+0,92` / `+1,24 pp` (`77,8%` / `4,0%`)** | `1,965` vs `1,842` (`27,8%` / **`67,5%`**) | `+0,0035` | **`-0,0536`** |
+| **`rise_gt_drop`** | 446 (38,3%) | `0,140` / `0,190` | `+0,040` (`1,294`) | `-0,02` / **`-0,42 pp`** (`27,8%` / `43,3%`) | `1,810` vs `1,850` (**`56,3%`** / `36,6%`) | **`+0,0383`** | `+0,0164` |
+
+**Analisis Korelasi (Overall `cum`, `n = 1.163`):**
+- `asymmetry_diff` vs `margin_delta_pp`: **Pearson $r = -0,7308$** (Spearman $\rho = -0,4261$) — ekspansi margin kuat mendorong `drop_gt_rise`, kompresi margin mendorong `rise_gt_drop`.
+- `asymmetry_diff` vs `margin_driven_asymmetry_diff`: **Pearson $r = +0,7228$**; vs `harmonic_asymmetry_diff`: **Pearson $r = +0,5584$**; vs `odds_start_gap`: **Spearman $\rho = +0,4128$**.
+- Korelasi antara komponen harmonik dan komponen margin sangat lemah (**$r = -0,1697$**, hampir ortogonal), membuktikan keduanya merupakan **dua mekanisme independen** yang membentuk `drop_rise_pattern`.
+
+**Cross-Tab Kritis 1 — Paradoks Mikrostruktur `balanced` vs `skewed` (`PRE_10M`, `cum`):**
+| Segmen Pasar & Kelas (`PRE_10M`) | `n` | `%` dlm segmen | Med `m_5h -> m_10m` | `margin_delta_pp` (med / mean) | Med `delta_drop` | Mean `harmonic` | Mean `margin_driven` |
+| :--- | ---: | ---: | :---: | :---: | ---: | ---: | ---: |
+| **`balanced` (`n=173`) — `equal_sym`** | 33 | **19,1%** | `4,73% -> 5,29%` | `+0,01` / `+0,21 pp` | `0,062` | `+0,0097` | `-0,0107` |
+| **`balanced` (`n=173`) — `drop_gt_rise`** | **53** | **30,6%** *(5H bal: **39,3%**)* | **`3,11% -> 5,23%`** | **`+1,73` / `+1,47 pp`** | `0,119` | `+0,0183` | **`-0,0641`** |
+| **`balanced` (`n=173`) — `rise_gt_drop`** | **87** | **50,3%** | **`6,25% -> 4,73%`** | **`-1,05` / `-1,67 pp`** | `0,102` | `+0,0256` | **`+0,0663`** |
+| **`skewed` (`n=990`) — `equal_sym`** | **558** | **56,4%** | `10,50% -> 10,50%` | `+0,01` / `+0,01 pp` | `0,050` | `+0,0007` | `-0,0005` |
+| **`skewed` (`n=990`) — `drop_gt_rise`** | 73 | **7,4%** | `9,33% -> 10,45%` | `+0,15` / `+1,07 pp` | `0,155` | `-0,0073` | **`-0,0460`** |
+| **`skewed` (`n=990`) — `rise_gt_drop`** | 359 | **36,3%** | `10,50% -> 10,46%` | `-0,01` / `-0,11 pp` | `0,150` | **`+0,0414`** | `+0,0043` |
+
+**Cross-Tab Kritis 2 — Confounding Magnitudo `delta_drop` & `trajectory_pattern` (`Overall cum`, `eps = 0,01`):**
+| Strata | `n` | `equal_sym` | `drop_gt_rise` | `rise_gt_drop` |
+| :--- | ---: | ---: | ---: | ---: |
+| `delta_drop in [0,00, 0,05)` | 312 | **263 (84,3%)** | 10 (3,2%) | 39 (12,5%) |
+| `delta_drop in [0,05, 0,08)` | 216 | **148 (68,5%)** | 15 (6,9%) | 53 (24,5%) |
+| `delta_drop in [0,08, 0,12)` | 186 | 76 (40,9%) | 29 (15,6%) | **81 (43,5%)** |
+| `delta_drop in [0,12, 0,18)` | 203 | 51 (25,1%) | 26 (12,8%) | **126 (62,1%)** |
+| `delta_drop >= 0,18` | 246 | 53 (21,5%) | 46 (18,7%) | **147 (59,8%)** |
+| `trajectory = monotonic_drop` | 261 | 75 (28,7%) | **46 (17,6%)** | **140 (53,6%)** |
+| `trajectory = late_lineup_drop` | 488 | 256 (52,5%) | 54 (11,1%) | 178 (36,5%) |
+| `trajectory = early_drop_hold` | 323 | **204 (63,2%)** | 22 (6,8%) | 97 (30,0%) |
+| `trajectory = early_drop_rebound` | 91 | **56 (61,5%)** | 4 (4,4%) | 31 (34,1%) |
+
+> **[MANDAT KRITIS BAGI TAHAP 2 (`quant-modeler`) & TAHAP 3 (`backtester-qa`) — ANTI-CONFOUNDING POIN 4]**
+> 1. **Jangan evaluasi `drop_rise_pattern` secara naif tanpa kontrol!** Secara empiris `drop_rise_pattern` sangat terkonfounding oleh tiga faktor:
+>    - **Tier Pasar (`balanced` vs `skewed`):** `42,1%` (`53/126`) dari seluruh `drop_gt_rise` berasal dari pasar `balanced` (`PRE_10M`), padahal `balanced` hanya `14,9%` dari populasi eligible (**over-representation 2,8x lipat**; proporsi `drop_gt_rise` di `balanced` `30,6%` vs `skewed` `7,4%` = **4,1x**). Ini dipicu kebiasaan 1xBet membuka liga top dengan vig ultra-tipis ~`3,1%` di `PRE_5H` lalu menaikkannya ke ~`5,2%` menjelang kickoff (`dm_med = +1,73 pp`).
+>    - **Magnitudo `delta_drop`:** `equal_sym` terkonsentrasi pada penurunan kecil (`dd_med = 0,050`, mencakup `84,3%` pada `< 0,05`), sementara `drop_gt_rise` dan `rise_gt_drop` terkonsentrasi pada penurunan besar (`dd_med = 0,140`).
+>    - **Dualisme Mekanisme `rise_gt_drop`:** Pada pasar `balanced`, `rise_gt_drop` didorong **kompresi margin** (`dm_mean = -1,67 pp`, `mdrv_mean = +0,066`), sedangkan pada pasar `skewed`, margin nyaris datar (`dm_med = -0,01 pp`) dan **~90% murni kelengkungan harmonik $1/O$** (`harm_mean = +0,041`).
+> 2. **Pengujian Wajib Tahap 2:** Uji performa Poin 4 secara bertingkat: (a) agregat & per peran (`giving_drop` vs `receiving_drop`) pada `cum / seg1 / seg2` dan 3 toleransi (`eps = 0,01 / 0,005 / 0,02`), (b) **terkontrol `balanced` vs `skewed`**, (c) **terkontrol magnitudo `delta_drop`** (misal di dalam `delta_drop >= 0,08` atau `[0,05, 0,12)`), dan (d) **uji dekomposisi murni `margin_delta_pp` (vig naik vs turun vs datar) vs `harmonic_asymmetry_diff` (`O_start` pendek vs panjang)** agar dapat dipastikan apakah *edge* yang muncul (jika ada) berasal dari pola `drop_vs_rise` itu sendiri atau semata-mata proksi margin/tier liga!
+
+---
+
+### E. Skema & Verifikasi Dataset Lokal 1 Minggu Penuh (`pipeline_state/dataset_prematch_fullweek.json`)
+
+- **Lokasi & Ukuran:** `pipeline_state/dataset_prematch_fullweek.json` (**22,16 MB**, `2.059` record dalam `matches[]` + `metadata` lengkap berisi `population_audit`, `benchmark_overlap_audit`, `snapshot_deduplication_audit`, `calendar_coverage`, `timing_and_invariant_audit`, `wib_schedule_and_boundary_audit`, `profiles`, dan `drop_vs_rise_crosstabs`).
+- **Field Tambahan Baru dibanding `dataset_prematch_daytype.json` (v2):**
+  - Penanda split historis multi-versi: `is_in_v1_426`, `is_in_prev_comparable_420`, `is_in_v2_1366`, `is_in_v2_comparable_1337`, `is_oos_vs_v1`, `is_oos_vs_v1_comparable_420`, `is_oos_vs_v2`, `is_oos_new` (`== is_oos_vs_v2`), `sample_split`, `sample_split_era` (`"v1_in_sample"` | `"v2_oos_expansion"` | `"v3_prospective_oos"`).
+  - Objek bersarang `drop_vs_rise: {"cum": {...}, "seg1": {...}, "seg2": {...}}` memuat seluruh variabel Poin 4 (`is_eligible_single_side_drop`, `delta_drop`, `delta_opp_rise`, `asymmetry_diff`, `asymmetry_ratio`, `margin_pct_start/end`, `margin_delta_pp`, `dropped_side_odds_start/end`, `opp_side_odds_start/end`, `odds_start_gap_opp_minus_drop`, `expected_opp_rise_iso_margin`, `harmonic_asymmetry_diff`, `margin_driven_asymmetry_diff`, `drop_rise_pattern`, `drop_rise_pattern_eps005`, `drop_rise_pattern_eps010`, `drop_rise_pattern_eps020`).
+  - Field datar (*flat convenience*) di root record untuk akses cepat: `delta_drop`, `delta_opp_rise`, `asymmetry_diff`, `asymmetry_ratio`, `margin_delta_pp` (`margin_delta_{5h_10m,5h_1h,1h_10m,seg1,seg2}_pp`), `expected_opp_rise_iso_margin`, `harmonic_asymmetry_diff`, `margin_driven_asymmetry_diff`, `odds_start_gap_opp_minus_drop`, `drop_rise_pattern` (`_eps005`, `_eps010`, `_eps020`), serta sufiks `_seg1` dan `_seg2` untuk perspektif bertahap.
+- **Verifikasi Smoke-Test Kompatibilitas `src.analysis.prematch_drop` (100% Lolos):**
+  - `load_trajectory_dataset_from_json` -> **2.059** records OK.
+  - `load_dataset_from_json` -> **2.059** records OK.
+  - `analyze_prematch_trajectories(..., score_source='external_api')` -> OK (`n_all_3pt=2.059`, `n_comparable_3pt=2.020`, `calendar_coverage_caveat=False`).
+  - `compare_day_types_trajectories(..., score_source='external_api')` -> OK (`weekend=1.452`, `normal_day=607`, `calendar_coverage_caveat=False`, `calendar_coverage_caveat_banner=None`).
