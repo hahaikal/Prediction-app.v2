@@ -964,8 +964,18 @@ class TestPrematchTrajectoryAnalysis(unittest.TestCase):
         self.assertEqual(g_grid_low["signal_class"], SIGNAL_CLASS_EXPLORATORY_GRID)
         self.assertEqual(g_grid_low["overfit_risk_warning_badge"], OVERFIT_RISK_WARNING_BADGE)
 
-        g_grid_oos_ok = evaluate_overfit_risk_guardrail(
+        # QA §8.5 Mandat 2: hard-lock overfit_risk_warning=True on EXPLORATORY_GRID_RANGE
+        # even when N >= 1,000, unless prospective_multiweek_oos_validated=True.
+        g_grid_n1000_locked = evaluate_overfit_risk_guardrail(
             SIGNAL_CLASS_EXPLORATORY_GRID, total_external_api_count=MIN_OOS_VALIDATION_SAMPLE
+        )
+        self.assertTrue(g_grid_n1000_locked["overfit_risk_warning"])
+        self.assertEqual(g_grid_n1000_locked["overfit_risk_warning_badge"], OVERFIT_RISK_WARNING_BADGE)
+
+        g_grid_oos_ok = evaluate_overfit_risk_guardrail(
+            SIGNAL_CLASS_EXPLORATORY_GRID,
+            total_external_api_count=MIN_OOS_VALIDATION_SAMPLE,
+            prospective_multiweek_oos_validated=True,
         )
         self.assertFalse(g_grid_oos_ok["overfit_risk_warning"])
         self.assertIsNone(g_grid_oos_ok["overfit_risk_warning_badge"])
