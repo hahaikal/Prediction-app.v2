@@ -1076,3 +1076,238 @@ Ketiga kasus konflik (`388675082`, `397354294`, `397376514`) memiliki anatomi id
 - **Keutuhan Benchmark Lama:** `pipeline_state/dataset_prematch_fullweek.json` (**22,16 MB**, `2.059` laga) **tidak diubah sama sekali** (`git status` bersih pada seluruh file kode `src/` dan benchmark lama).
 - **Kompatibilitas Loader:** Terverifikasi `load_trajectory_dataset_from_json('pipeline_state/dataset_prematch_alert_v4.json') -> 2.593 records OK` dan `load_dataset_from_json(...) -> 2.593 records OK`.
 - **Mandat ke Tahap 2 (`quant-modeler`) & Tahap 3 (`backtester-qa`):** Wajib menggunakan `pipeline_state/dataset_prematch_alert_v4.json` secara lokal (**`0` query ulang ke Supabase**) untuk memvalidasi rumus skor/prioritas sinyal, kebijakan `CONFLUENCE MERGE` + `CONFLICT SUPPRESS`, serta uji *edge cases* runtime sebelum implementasi kode di Tahap 4 (`python-programmer`).
+
+
+
+---
+
+## 12. Milestone 2 — Audit Populasi Live (`N = 2.205`), Bukti Konvensi Settlement Live Asian Handicap 1xBet, Profil `live_stats`, & Spesifikasi 8 Keluarga Faktor Live (`data-analyst`)
+
+Bagian ini mendokumentasikan fondasi data untuk riset **Model Analisis Pertandingan LIVE (Milestone 2)** berbasis ekstraksi **sekali tarik hemat egress** (*single-pull*, `0` query Supabase lanjutan untuk Tahap 2–4) per **`2026-12-01T10:19:35Z`** (`2026-12-01 17:19 WIB`), seluruh hasil verifikasi integritas, **pembuktian matematis-empiris konvensi settlement Live Asian Handicap 1xBet (Formula A vs Formula B)** lintas seluruh `market_source`, audit mendalam `odds_snapshots.live_stats` (`tabloStats` + `overUnder`) dan `goal_events`, spesifikasi **Split Kronologis Discovery (~65%) vs True Chronological Holdout OOS (~35%)**, serta kontrak variabel lengkap **8 Keluarga Faktor Live** yang disimpan secara offline di **`pipeline_state/dataset_live_full.json`**.
+
+---
+
+### A. Audit Populasi Bersih Supabase (`full_complete`, `N = 2.205`) & Integritas Deduplikasi
+
+#### 1. Ringkasan Populasi & Ekstraksi Sekali Tarik
+Ekstraksi menargetkan secara ketat pertandingan `status = 'finished'`, `score_source = 'external_api'`, dan `tracking_state->>'dataset_completeness' = 'full_complete'` (menggunakan filter kanonik `filter_matches_for_live_analysis(..., include_unlabeled=False)`):
+
+| Metrik Audit Database Produksi Supabase (per `2026-12-01 17:19 WIB`) | Jumlah | `%` | Status / Keterangan |
+| :--- | ---: | ---: | :--- |
+| Total pertandingan `status = 'finished'` di Supabase | **2.784** | 100,00% | **`0`** `1xbet_fallback` (`100,00%` `external_api` True FT 90') |
+| &nbsp;&nbsp;↳ **`full_complete`** *(4 pre-match + terminal live)* — **TERPILIH LIVE** | **2.205** | **79,20%** | **`0`** `partial`, **`0`** unlabeled |
+| &nbsp;&nbsp;↳ `prematch_only` *(4 pre-match, 0 live)* — dieksklusi dari riset Live | 579 | 20,80% | Khusus analisis Pre-Match |
+| Total baris `odds_snapshots` ditarik (`pre_match` + `live`, `2.205` laga) | **66.785** | — | Tersebar pada **`22.465`** pasangan `(const_id, checkpoint_tag)` |
+| Total baris `goal_events` ditarik (`2.205` laga) | **3.417** | — | Hadir pada **`1.708 / 2.205`** laga (`77,46%`); **`497`** laga (`22,54%`) tanpa gol hingga menit 50 |
+
+#### 2. Audit Integritas Data, Deduplikasi Snapshot, & Kualitas Skor FT 90'
+| Pemeriksaan Integritas (`N = 2.205` laga `full_complete`) | Hasil | Status |
+| :--- | :---: | :---: |
+| Duplikasi `const_id` / duplikasi semantik `(home_team, away_team, kickoff_ts)` | `0` / `0` | **LOLOS** |
+| Missing `final_score_home` atau `final_score_away` / `score_source != 'external_api'` | `0` / `0` | **LOLOS** |
+| Multi-batch `captured_at` / kelompok `(const_id, tag)` `> 3` baris sebelum & sesudah `deduplicate_snapshot_rows` | `0` / `0` (`0` baris terbuang) | **LOLOS** |
+| Kelompok `(const_id, tag)` dengan `count(is_main_balanced) != 1` | `0` | **LOLOS** |
+| Pelanggaran `odds <= 1.0`, invarian `prob_home_novig` (`p_H + p_A == 1`, `0 < p < 1`), atau deviasi `> 0.001` | `0` / `0` / `0` | **LOLOS** |
+| Inkonsistensi `score_home`/`score_away`, `match_minute`, atau `phase` antar baris dalam 1 checkpoint | `0` / `0` / `0` | **LOLOS** |
+| Kualitas FT 90' (`avg_goals` / proporsi `0-0`) | **`2,925` gol/laga** / **`6,49%`** (`143/2.205`) | **VALID FT 90'** |
+| Distribusi `ft_provider` | `1xbet_results`: `1.667` (75,6%), `flashscore`: `406` (18,4%), `1xbet_search`: `48` (2,2%), `None` *(batch awal)*: `46` (2,1%), `fotmob`: `22` (1,0%), `manual_user`: `16` (0,7%) | **TERVERIFIKASI** |
+| Kepatuhan likuiditas `events_count >= 200` | `2.121 / 2.205` (`96,19%`); `84` laga `< 200` (`83` di Discovery batch awal, hanya `1` di Holdout OOS) | **TERCATAT** |
+| **Anomali Transparan #1:** `max_live_score > final_score` *(gol dianulir VAR / koreksi skor 1xBet)* | **`15` laga (`0,68%`)** — diberi flag `has_live_score_reversal_anomaly = True` *(tetap disimpan untuk anti-truncation bias)* | **TERFLAG** |
+| **Anomali Transparan #2:** `GOAL_1_INSTANT` terekam dengan skor `0-0` *(gol batal saat retry market blocked / lag sinkronisasi)* | **`40 / 1.666` (`2,40%`)** — diberi flag `is_score_synced_with_goal_tag = False` | **TERFLAG** |
+
+---
+
+### B. VERIFIKASI MATEMATIS WAJIB #1 — Pembuktian Konvensi Settlement Live Asian Handicap 1xBet (Formula A vs Formula B)
+
+Pada pasar Live Asian Handicap global, terdapat dua konvensi yang saling bertolak belakang:
+- **Formula A — *Full-Match Total Score AH*:** Handicap live sudah mengakumulasi skor berjalan; settlement menggunakan skor akhir penuh 90 menit:
+  $$\text{effective\_diff}_{A,\text{Home}} = (\text{FT}_H - \text{FT}_A) + L_{\text{live, Home}}, \qquad \text{effective\_diff}_{A,\text{Away}} = (\text{FT}_A - \text{FT}_H) - L_{\text{live, Home}}$$
+- **Formula B — *Rest-of-Match / `0-0` Reset AH*:** Skor berjalan direset ke `0-0` saat taruhan dipasang; settlement hanya menghitung gol sisa setelah menit pemasangan:
+  $$\text{effective\_diff}_{B,\text{Home}} = \big((\text{FT}_H - S_H) - (\text{FT}_A - S_A)\big) + L_{\text{live, Home}}$$
+
+Pengujian empiris dilakukan terhadap **seluruh `6.801` baris main line live** dan **`20.010` baris penuh 3-line live** pada kondisi **`score_home != score_away`** (ditambah **`6.844` baris main line kontrol `score_home == score_away`**).
+
+#### 1. Bukti #1 — Geometri Pergeseran `live_main_line` terhadap `pre_10m_main_line` dan `score_diff = (S_H - S_A)`
+Di bawah Formula A, ketika skor berubah sebesar $D = S_H - S_A$, `live_main_line` harus melompat sekitar **$-D$ bola** dibanding `pre_10m_main_line` ($L_{\text{live}} \approx -D + \tau_t \cdot L_{\text{pre10}}$). Di bawah Formula B, $L_{\text{live}}$ tidak melompat sebesar $-D$ melainkan mendekati $\tau_t \cdot L_{\text{pre10}}$.
+
+| `score_diff` ($S_H - S_A$) | `N` Main Live | `med(L_pre10)` | **`med(L_live)`** | **`med(L_live - L_pre10)`** | `mean(L_live - L_pre10)` | `mean(L_live + D - L_pre10)` | Sumber (`std` / `asian` / `syn0.5`) |
+| :---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| **`-3`** *(Away +3)* | 124 | `+1,00` | **`+3,50`** | **`+2,75`** | `+2,704` | `-0,296` | `56` / `68` / `0` |
+| **`-2`** *(Away +2)* | 551 | `+0,25` | **`+2,25`** | **`+1,75`** | `+1,803` | `-0,197` | `255` / `293` / `3` |
+| **`-1`** *(Away +1)* | 2.145 | `+0,00` | **`+1,00`** | **`+1,00`** | `+0,919` | `-0,081` | `803` / `1.076` / `266` |
+| **`0`** *(Imbang)* | 6.844 | `-0,25` | `-0,25` | `+0,00` | `+0,036` | `+0,036` | `2.058` / `3.457` / `1.329` |
+| **`+1`** *(Home +1)* | 2.883 | `-0,50` | **`-1,25`** | **`-0,75`** | `-0,789` | `+0,211` | `1.261` / `1.461` / `161` |
+| **`+2`** *(Home +2)* | 818 | `-0,75` | **`-2,50`** | **`-1,75`** | `-1,632` | `+0,368` | `401` / `417` / `0` |
+| **`+3`** *(Home +3)* | 209 | `-1,25` | **`-3,75`** | **`-2,75`** | `-2,504` | `+0,496` | `99` / `110` / `0` |
+
+Pergeseran rata-rata `L_live - L_pre10` mengikuti **tepat kemiringan $-1,0$ per gol selisih skor** (dikoreksi peluruhan waktu $\tau_t$) secara seragam di ketiga `market_source`: pada `sd = +1`, `mean(L_live - L_pre10)` adalah **`-0,763`** (`std_hdp`), **`-0,792`** (`asian_hdp`), dan **`-0,980`** (`synthetic_0.5`); pada `sd = -1`, **`+0,889`** (`std_hdp`), **`+0,919`** (`asian_hdp`), dan **`+1,013`** (`synthetic_0.5`).
+
+#### 2. Bukti #2 — Kalibrasi Empiris `mean(prob_home_novig)` vs `EffWR` Aktual & Brier Score (Formula A vs Formula B)
+| Subset Pengujian (`phase == 'live'`) | `N` | `E[p_H]` No-Vig | **Formula A `EffWR`** | **A Cal Err** | **A Brier** | **A ROI** | **Formula B `EffWR`** | **B Cal Err** | **B Brier** | **B ROI** |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **ALL Live MAIN (`score_H != score_A`)** | **6.801** | `49,93%` | **`48,61%`** | **`-1,31 pp`** | **`0,2005`** | `-6,91%` | `43,72%` | `-6,21 pp` | `0,2230` | `-15,68%` |
+| **ALL Live 3-LINE (`score_H != score_A`)** | **20.010** | `50,12%` | **`49,13%`** | **`-0,97 pp`** | **`0,1991`** | `-6,89%` | `44,06%` | `-6,06 pp` | `0,2261` | `-14,44%` |
+| *Kontrol:* Live MAIN (`score_H == score_A`) | 6.844 | `49,95%` | `51,91%` | `+1,97 pp` | `0,2023` | `-1,60%` | `51,91%` | `+1,97 pp` | `0,2023` | `-1,60%` |
+| **MAIN Home Memimpin (`score_H > score_A`)** | **3.966** | `49,92%` | **`46,69%`** | **`-3,20 pp`** | **`0,1994`** | `-9,92%` | **`15,51%`** | **`-34,39 pp`** | `0,2242` | `-65,21%` |
+| **MAIN Away Memimpin (`score_H < score_A`)** | **2.835** | `49,95%` | **`51,27%`** | **`+1,30 pp`** | **`0,2020`** | `-2,69%` | **`83,75%`** | **`+33,79 pp`** | `0,2213` | `+53,60%` |
+| MAIN Skor `1-0` | 2.581 | `49,93%` | **`47,35%`** | `-2,57 pp` | `0,1981` | `-8,84%` | `20,30%` | `-29,63 pp` | `0,2195` | `-56,00%` |
+| MAIN Skor `0-1` | 1.865 | `49,95%` | **`50,91%`** | `+0,94 pp` | `0,2028` | `-3,24%` | `79,64%` | `+29,68 pp` | `0,2151` | `+45,17%` |
+| MAIN Skor `2-0` | 724 | `49,87%` | **`46,99%`** | `-2,85 pp` | `0,2027` | `-9,81%` | **`5,78%`** | **`-44,01 pp`** | `0,2350` | `-85,22%` |
+| MAIN Skor `0-2` | 495 | `49,82%` | **`51,97%`** | `+2,07 pp` | `0,1987` | `-1,38%` | **`94,28%`** | **`+44,49 pp`** | `0,2379` | `+77,36%` |
+
+#### 3. Bukti #3 — Keseragaman Mutlak Lintas Ketiga `market_source` (`std_hdp`, `asian_hdp`, `synthetic_0.5`) & Monotonisitas
+| `market_source` (Live MAIN, `score_H != score_A`) | Kondisi Skor | `N` | `E[p_H]` | **Formula A `EffWR` (Err \| Brier)** | **Formula B `EffWR` (Err \| Brier)** |
+| :--- | :--- | ---: | ---: | :---: | :---: |
+| **`std_hdp`** *(groupId 2)* | Home Lead / Away Lead | `1.793` / `1.120` | `49,99%` / `49,98%` | **`45,86%`** (`-4,01`) / **`49,40%`** (`-0,63`) \| `0,2051` | `14,33%` (`-35,59`) / `83,03%` (`+33,03`) \| `0,2243` |
+| **`asian_hdp`** *(groupId 2854)* | Home Lead / Away Lead | `2.012` / `1.446` | `49,81%` / `49,91%` | **`47,42%`** (`-2,42`) / **`52,92%`** (`+3,02`) \| `0,1908` | `16,28%` (`-33,55`) / `85,38%` (`+35,47`) \| `0,2188` |
+| **`synthetic_0.5`** *(groupId 1 & 8)* | Home Lead / Away Lead | `161` / `269` | `50,56%` / `50,04%` | **`46,58%`** (`-3,97`) / **`50,19%`** (`+0,15`) \| `0,2465` | `18,63%` (`-31,92`) / `78,44%` (`+28,40`) \| `0,2475` |
+
+- **Uji Monotonisitas Lintas-Sumber dalam 1 Snapshot:** Pada **`1.813` snapshot live `score_H != score_A`** yang mencampur baris `synthetic_0.5` dengan `std_hdp` dan/atau `asian_hdp` (contoh nyata: `Barcelona vs Villarreal` `cid=386454948` saat `HT=0-2`: `0.00 std_hdp pH=0.436` -> `*+0.25 asian_hdp pH=0.515` -> `+0.50 synthetic_0.5 pH=0.581`; `Austria Wien vs Wolfsberger` `cid=388326522` saat `HT=1-0`: `-0.75 asian_hdp pH=0.439` -> `*-0.50 synthetic_0.5 pH=0.513` -> `-0.25 asian_hdp pH=0.614`), terdapat tepat **`0` (`0,00%`) pelanggaran monotonisitas `prob_home_novig`**!
+- **Uji Lintas Checkpoint (`score_H != score_A`):** Formula A unggul telak dan terkalibrasi presisi pada **setiap** checkpoint: `LIVE_HT` (`N=381`: A `47,10%` vs B `40,79%`), `LIVE_M50` (`N=1.019`: A `47,76%` vs B `42,19%`), `GOAL_1_INSTANT` (`N=1.626`: A `48,99%` vs B `45,13%`), `GOAL_1_PLUS_10` (`N=1.052`: A `49,32%` vs B `45,51%`), `GOAL_1_PLUS_15` (`N=823`: A `48,91%` vs B `45,00%`), `GOAL_2_INSTANT` (`N=524`: A `47,55%` vs B `42,53%`).
+
+> **[KESIMPULAN TAK TERBANTAHKAN — KONVENSI SETTLEMENT LIVE 1xBet]**
+> 1. Seluruh data `handicap_line` Live 1xBet pada **ketiga sumber (`std_hdp`, `asian_hdp`, dan `synthetic_0.5`) 100% menganut FORMULA A (*Full-Match Total Score Asian Handicap*)**.
+> 2. Fungsi settlement kanonik **`src.rules.base.settle_asian_handicap_outcome(predicted_side, live_line_home, ft_h, ft_a)`** berlaku **identik 100%** untuk evaluasi seluruh taruhan Live maupun Pre-Match — **JANGAN pernah menggunakan Formula B (`0-0` Reset)** pada data 1xBet karena menghasilkan bias error `±30` s/d `±44 pp`!
+> 3. Untuk menurunkan **Rest-of-Match Implied Handicap** sebagai fitur pemodelan (Keluarga Faktor #3), konversi eksaknya dari Formula A adalah:
+>    $$L_{\text{rem, Home}} = L_{\text{live, Home}} + (S_H - S_A)$$
+> 4. **Observasi Baseline Sinyal Awal (Formula A):** Pada seluruh pasar Live `score_H != score_A`, tim yang sedang **memimpin** cenderung sedikit *overpriced* (Home memimpin `46,69%` vs ekspektasi `49,92%`, `-3,20 pp`; Away memimpin `48,73%` vs `50,05%`, `-1,32 pp`), sementara pada skor imbang `score_H == score_A` (`N=6.844`) sisi Home unggul ringan (`51,91%`, `+1,97 pp`).
+
+---
+
+### C. Audit Cakupan Checkpoint Live, `live_stats` JSONB, `goal_events`, & Mikrostruktur Margin Live
+
+#### 1. Cakupan Checkpoint Pre-Match & Live (`N = 2.205` laga `full_complete`)
+| Checkpoint Tag | `N` Laga | `%` dari 2.205 | Menit Med `[p10, p90]` | `Score != 0` | `H != A` | `Balanced%` | Margin Med | `tabloStats%` | `overUnder%` | Sumber Main (`asian`/`std`/`syn0.5`) |
+| :--- | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| `PRE_5H` / `1H` / `30M` / `10M` | **2.205** | **100,0%** | — | 0 | 0 | `12,3–14,6%` | **`10,33%`** | 0,0% | 0,0% | `1.088` / `681` / `436` *(10M)* |
+| **`LIVE_M1`** | **2.063** | **93,6%** | `1 [1, 2]` | 6 | 6 | **`76,6%`** | **`5,40%`** | `97,5%` | `100,0%` | `1.036` / `630` / `397` |
+| **`LIVE_M10`** | **1.599** | **72,5%** | `10 [10, 11]` | 6 | 6 | **`76,4%`** | **`5,57%`** | `99,2%` | `100,0%` | `813` / `482` / `304` |
+| **`LIVE_M20`** | **1.196** | **54,2%** | `20 [20, 21]` | 5 | 5 | **`71,3%`** | **`5,45%`** | `99,2%` | `99,9%` | `599` / `367` / `230` |
+| **`LIVE_HT`** *(lihat catatan)* | **676** | **30,7%** | `45 [45, 45]` | 434 | 381 | **`62,1%`** | **`5,30%`** | `97,8%` | `100,0%` | `351` / `250` / `75` |
+| **`LIVE_M50`** | **1.734** | **78,6%** | `50 [50, 51]` | 1.222 | 1.019 | **`58,2%`** | **`5,33%`** | `99,3%` | `99,8%` | `904` / `634` / `196` |
+| **`GOAL_1_INSTANT`** | **1.666** | **75,6%** | `18 [4, 42]` | 1.626 | 1.626 | **`76,1%`** | **`5,33%`** | `99,1%` | `100,0%` | `851` / `676` / `139` |
+| **`GOAL_1_PLUS_10`** | **1.104** | **50,1%** | `25 [14, 43]` | 1.053 | 1.052 | **`75,0%`** | **`5,28%`** | `99,3%` | `100,0%` | `538` / `457` / `109` |
+| **`GOAL_1_PLUS_15`** | **864** | **39,2%** | `29 [19, 45]` | 826 | 823 | **`73,5%`** | **`5,28%`** | `99,3%` | `99,9%` | `406` / `374` / `84` |
+| **`GOAL_2_INSTANT`** | **936** | **42,4%** | `34 [14, 47]` | 936 | 524 | `69,8%` | `5,34%` | `99,1%` | `99,7%` | `466` / `381` / `89` |
+| **`GOAL_2_PLUS_10`** / **`+15`** | `495` / `351` | `22,4%` / `15,9%` | `38` / `39` | `495` / `351` | `282` / `203` | `62,8%` / `64,4%` | `5,36%` / `5,45%` | `99,0–99,1%` | `100,0%` | `262`/`181`/`52` *(+10)* |
+| `GOAL_3_INSTANT` / `+10` / `+15` | `377` / `160` / `103` | `17,1%` / `7,3%` / `4,7%` | `41` / `44` / `61` | `377` / `160` / `103` | `374` / `155` / `101` | `60,2–73,7%` | `5,28–5,29%` | `99,2–100%` | `100,0%` | Mayoritas `asian`/`std` |
+| `GOAL_4_*` s/d `GOAL_8_*` | `134` -> `1` | `6,1%` -> `0,05%` | `44–65` | 100% | — | `33–77%` | `5,28–7,03%` | `95,5–100%` | `100,0%` | Margin naik ke `~6,9%` di `GOAL_5+` |
+
+- **Catatan Cakupan `LIVE_HT` (`676 / 2.205` = `30,7%`):** Audit `tracking_state` menunjukkan `cancelled_checkpoints` berisi `LIVE_HT` pada `1.530` laga (`0` pending). Hal ini normal secara sistem karena pada sebagian feed VZip 1xBet, timer langsung melompat dari menit 45 ke menit 46 tanpa memancarkan label tekstual `"Half time"`/`"Break"` selama jeda polling 22 detik (sehingga state machine otomatis membatalkan `LIVE_HT` saat `match_minute > 45`), serta gol awal babak 2 (`46–50'`) turut membatalkan `LIVE_HT`. Meski demikian, `N = 676` laga di `LIVE_HT` tetap representatif untuk pemodelan Half-Time.
+- **Rezim Margin Live vs Pre-Match (Temuan Mikrostruktur Kritis):** Saat transisi `PRE_10M -> LIVE_M1` (`N = 2.063`), 1xBet **memangkas overround margin hampir separuhnya** dari median **`10,33%`** (mean `9,15%`) menjadi **`5,40%`** (mean `5,96%`; `p10=4,70%`, `p25=5,20%`, `p75=6,97%`, `p90=7,03%`), sehingga **`1.295 / 2.063` (`62,8%`)** berpindah dari `skewed -> balanced` saat kickoff! Akibatnya, di fase Live, `balanced` menjadi **mayoritas (`58%–77%`)** — berbeda 180° dari Pre-Match (`14,6%`).
+
+#### 2. Audit Struktur & Ketersediaan `odds_snapshots.live_stats` JSONB (`13.645` Checkpoint Live)
+1. **`live_stats["tabloStats"]`** hadir pada **`13.488 / 13.645` (`98,85%`)** checkpoint live dengan struktur seragam `{"0": [{"id": <int>, "name": <str>, "s1": "<home_str>", "s2": "<away_str>"}, ...]}` dan **`0` nilai non-numerik anomali**:
+   - **10 Metrik Inti Universal (`96,0%–98,7%` seluruh checkpoint live):**
+     - `id=29` `Possession %` (`98,7%`; non-zero `83,0%–86,7%` sejak M10)
+     - `id=58` `Dangerous attacks` (`98,4%`; non-zero `95,4%–96,8%` sejak M10)
+     - `id=70` `Corner` (`98,3%`; non-zero `61,9%` di M10 -> `98,2%` di M50)
+     - `id=45` `Attacks` (`98,2%`; non-zero `95,4%–96,7%` sejak M10)
+     - `id=60` `Shots off target` (`98,1%`; non-zero `70,0%` di M10 -> `94,6%` di M50)
+     - `id=59` `Shots on target` (`98,0%`; non-zero `44,2%` di M10 -> `97,0%` di `G1+15`)
+     - `id=26` `Yellow cards` (`97,3%`; non-zero `69,1%` di HT -> `76,3%` di M50)
+     - `id=92` `Substitutions` (`96,5%`), **`id=71` `Red card` (`96,3%`; non-zero `2,8%` di HT, `6,1%` = `106` laga di `LIVE_M50`!)**, `id=72` `Penalty` (`96,0%`; non-zero `11,4%` di M50).
+   - **5 Metrik Lanjutan Liga Tier-Atas (`16,0%–25,3%` checkpoint live):**
+     - `id=95` `Passing Accuracy %` (`21,6%`), `id=96` `Crosses` (`20,3%`), **`id=93` `xG` (`20,1%`; `21,0%–25,3%` di M10–G1+15!)**, `id=94` `Key Passes` (`19,3%`), `id=47` `Saves` (`16,0%`).
+2. **`live_stats["overUnder"]` (`groupId 17`)** hadir dengan main line valid pada **`13.636 / 13.645` (`99,93%`)** checkpoint live! Median `ou_main_line` (dan `ou_expected_rem_goals = ou_main_line - (S_H + S_A)`): `LIVE_M1 = 2,50 (rem 2,50)`, `LIVE_M10 = 2,50 (2,50)`, `LIVE_M20 = 2,00 (2,00)`, `LIVE_HT = 2,50 (1,50)`, `LIVE_M50 = 2,50 (1,50)`, `GOAL_1_INSTANT = 3,50 (2,50)`, `GOAL_1_PLUS_10 = 3,00 (2,00)`, `GOAL_1_PLUS_15 = 3,00 (2,00)`.
+
+#### 3. Audit `goal_events` (`3.417` Kejadian Gol)
+- Distribusi jumlah `goal_events` per laga (`N = 2.205`): `0 gol = 497` (`22,5%`), `1 gol = 718` (`32,6%`), `2 gol = 555` (`25,2%`), `3 gol = 256` (`11,6%`), `4 gol = 102` (`4,6%`), `5+ gol = 77` (`3,5%`).
+- `scoring_side`: Home `1.946` (`56,95%`) vs Away `1.471` (`43,05%`).
+- Waktu gol (`minute_scored`): `min=1`, `median=30`, `p90=48`, `max=80`. Sebanyak `3.258` (`95,35%`) terjadi pada menit `<= 50`, sedangkan `159` (`4,65%`: `137` menit `51–60`, `21` menit `61–70`, `1` menit `>70`) tercatat saat *active goal schedule* menit `46–50` masih berjalan sebelum *hard cutoff* menutup laga ke `awaiting_ft`.
+- Distribusi `first_goal_time_bucket` (`N = 2.205`): `early_1_15 = 749` (`34,0%`), `mid_16_30 = 488` (`22,1%`), `late_1h_31_45 = 375` (`17,0%`), `early_2h_46_50 = 94` (`4,3%`), `post_50 = 2` (`0,1%`), `no_goal_by_m50 = 497` (`22,5%`). Peran pencetak gol pertama: `prematch_fav = 1.001` (`45,4%`), `prematch_dog = 489` (`22,2%`), `dnb = 218` (`9,9%`).
+
+---
+
+### D. Definisi Split Kronologis: Discovery (~65%) vs True Chronological Holdout OOS (~35%)
+
+Untuk menjamin evaluasi **`EffWR > 80%` secara jujur dan bebas *data leakage***, seluruh `2.205` pertandingan diurutkan secara ketat menurut `(kickoff_ts, const_id)` dan dipisahkan pada satu batas waktu bulat WIB yang memiliki **0 tumpang tindih timestamp** (`max(kickoff_ts in discovery) < min(kickoff_ts in holdout_oos)`):
+
+- **Batas Cut Kronologis Eksak:** **`2026-11-29T01:00:00+00:00`** (**`2026-11-29T08:00:00+07:00 WIB`**, Minggu pagi 08:00 WIB)
+  - **`live_split == 'discovery'` (`is_live_oos = False`):** `kickoff_ts < 2026-11-29T01:00:00+00:00`
+  - **`live_split == 'holdout_oos'` (`is_live_oos = True`):** `kickoff_ts >= 2026-11-29T01:00:00+00:00`
+
+| Irisan Dataset (`dataset_live_full.json`) | `N` (`%`) | Rentang Kickoff WIB (`UTC+7`) | `weekend` / `normal_day` | Hari WIB Tercakup | Median `events` | FT `avg_goals` (`0-0%`) | `LIVE_M1` / `HT` / `M50` / `G1` |
+| :--- | ---: | :--- | :---: | :---: | ---: | :---: | :---: |
+| **`discovery`** *(In-Sample)* | **1.428 (64,76%)** | `2026-11-22 05:00` s/d `2026-11-29 07:30` | `871` / `557` | **7/7 penuh** (`[0..6]`) | `621,0` | `2,951` (`5,95%`) | `1.323` / `447` / `1.112` / `1.075` |
+| **`holdout_oos`** *(True Chrono OOS)* | **777 (35,24%)** | `2026-11-29 08:00` s/d `2026-12-01 14:00` | `628` / `149` | `3` hari (`Min, Sen, Sel`) | `498,0` | `2,876` (`7,46%`) | `740` / `229` / `622` / `591` |
+| **Total (`Overall`)** | **2.205 (100%)** | `2026-11-22 05:00` s/d `2026-12-01 14:00` | **1.499 / 706** | **7/7 penuh** (`[0..6]`) | `536,0` | `2,925` (`6,49%`) | `2.063` / `676` / `1.734` / `1.666` |
+
+- **Keunggulan Split ini:** (1) `Discovery` (`64,76%`) mencakup tepat **1 minggu kalender WIB penuh (7/7 hari)** termasuk seluruh siklus `weekend` & `normal_day` untuk pencarian hipotesis; (2) `Holdout OOS` (`35,24%`, `777` laga masa depan) memiliki keterwakilan **kedua rezim hari** (`628` `weekend` Minggu siang–Senin pagi + `149` `normal_day` Senin siang–Selasa siang), `99,87%` mematuhi `events_count >= 200`, serta proporsi checkpoint Live yang sangat simetris dengan Discovery (`M1 95,2%`, `M50 80,1%`, `G1 76,1%`).
+
+---
+
+### E. Spesifikasi Eksplisit 8 Keluarga Faktor Live & Mandat Anti-Confounding (Tahap 2 `quant-modeler`)
+
+Seluruh 8 keluarga faktor telah dihitung secara deterministik, bebas *lookahead*, dan disematkan ke dalam `pipeline_state/dataset_live_full.json`:
+
+#### 1. Keluarga 1 — Pergerakan Odds & Rentang Tipis Antar Segmen Live (`live_segments[seg_key]`)
+- **16 Segmen Kanonik:** `pre10m_to_m1`, `m1_to_m10`, `m10_to_m20`, `m1_to_m20`, `m20_to_ht`, `m1_to_ht`, `ht_to_m50`, `m1_to_m50`, `g1_inst_to_p10`, `g1_inst_to_p15`, `g1_p10_to_p15`, `g1_inst_to_ht`, `g1_inst_to_m50`, `g2_inst_to_p10`, `g2_inst_to_p15`, `g2_p10_to_p15`.
+- **Pencocokan `ref_handicap_line` *Apple-to-Apple*:** Prioritas `exact_same_main_line` -> `main_shifted_L0_in_T1` -> `main_shifted_L1_in_T0` -> `other_overlap_line` -> `no_overlap_shifted_far`.
+- **Variabel Kunci:** `is_comparable`, `score_unchanged`, `ref_handicap_line`, `is_dnb_ref_line`, `main_line_shift`, `movement_group` (peran line live: `giving_drop`, `receiving_drop`, `dnb_*`, `both_drop`, `both_rose`, `unchanged`), `dropped_side`, `prematch_role_dropped` (`prematch_fav` / `prematch_dog` / `dnb`), `score_role_dropped` (`leading_team` / `trailing_team` / `drawing`), `delta_drop`, `pct_drop`, `delta_novig_drop_pp`.
+- **Cakupan Empiris Segmen Inti (`score_unchanged == True` & `is_comparable == True`):**
+
+| Segmen Live | `N` Both | `N` Same-Score Comparable | Single-Side Drop | `equal_sym` / `drop_gt_rise` / `rise_gt_drop` | Median `delta_drop` (`p25–p75`) | Median `Δmargin` |
+| :--- | ---: | ---: | ---: | :---: | :---: | ---: |
+| `pre10m_to_m1` | 2.063 | **2.046** | 834 | `174` / `60` / `600` | `0,045` | **`-2,37 pp`** |
+| **`m1_to_m10`** | 1.548 | **1.525** | **1.363** | `726` / `201` / `436` | `0,077` (`0,045–0,133`) | `+0,01 pp` |
+| **`m10_to_m20`** | 1.168 | **1.145** | **1.009** | `495` / `144` / `370` | `0,085` (`0,050–0,140`) | `+0,01 pp` |
+| **`m1_to_m20`** | 1.147 | **1.099** | **1.021** | `379` / `159` / `483` | `0,136` (`0,075–0,220`) | `+0,02 pp` |
+| **`ht_to_m50`** | 568 | **555** | **473** | `209` / `74` / `190` | `0,072` (`0,045–0,125`) | `+0,01 pp` |
+| **`g1_inst_to_p10`** | 1.103 | **1.053** | **979** | `375` / `147` / `457` | `0,138` (`0,070–0,210`) | `+0,02 pp` |
+| **`g1_inst_to_p15`** | 864 | **801** | **764** | `252` / `109` / `403` | `0,158` (`0,080–0,260`) | `+0,04 pp` |
+| **`g1_p10_to_p15`** | 853 | **835** | **681** | `391` / `92` / `198` | `0,060` (`0,038–0,105`) | `+0,02 pp` |
+| `g2_inst_to_p10` / `+15` | `494` / `350` | `465` / `320` | `422` / `302` | `160/64/198` (`+10`) | `0,130` / `0,150` | `+0,02 pp` |
+
+- **Binning Tipis (`0,02` / `0,03` / `0,05`):** Di seluruh segmen inti (`m1_to_m10`, `m10_to_m20`, `g1_inst_to_p10`, `g1_p10_to_p15`), kepadatan sampel pada bin tipis `0,03` (`<0,03`, `0,03–0,06`, `0,06–0,09`, `0,09–0,12`, `0,12–0,18`, `>=0,18`) berkisar `70–286` laga per bin, sangat memadai untuk analisis *fine-grid* di Tahap 2.
+
+#### 2. Keluarga 2 — Pola `drop_vs_rise` Live + Dekomposisi Harmonik & `margin_delta_pp` (`live_segments[seg_key].drop_vs_rise`)
+- Menggunakan `compute_drop_vs_rise(..., eps=0.01)` identik dengan Pre-Match (`delta_drop`, `delta_opp_rise`, `asymmetry_diff`, `asymmetry_ratio`, `margin_pct_start/end`, `margin_delta_pp`, `expected_opp_rise_iso_margin`, `harmonic_asymmetry_diff`, `margin_driven_asymmetry_diff`, `drop_rise_pattern` untuk `eps = 0,01 / 0,005 / 0,020`).
+- **Catatan Khas Live:** Pada segmen intra-live (`M1->M10`, `M10->M20`, `HT->M50`, `G1_INSTANT->+10`), median `margin_delta_pp` sangat datar (`+0,00` s/d `+0,04 pp`), sehingga perbedaan `equal_sym` vs `drop_gt_rise` vs `rise_gt_drop` pada pasar live lebih sensitif menangkap lonjakan vig protektif bandar (*bookmaker defensive shading*) maupun kelengkungan harmonik pada odds pendek/panjang.
+
+#### 3. Keluarga 3 — Dislokasi & *Overreaction/Underreaction* Live vs `PRE_10M` Closing Line (`checkpoints[tag].score_context`)
+Berbasis Formula A yang telah terverifikasi:
+- $\tau_t = \max\left(0.05,\ \frac{90 - \min(m_t, 85)}{90}\right)$ (`rem_time_fraction`; di `LIVE_HT`, $\tau = 0,50$).
+- $L_{\text{rem}, t} = L_{\text{live}, t} + (S_H - S_A)$ (`live_rest_of_match_line_home`).
+- $L_{\text{rem, exp}, t} = \tau_t \cdot L_{\text{pre10}}$ (`expected_rem_line_linear_home`).
+- **Dislokasi Perspektif Home:** $\Delta L_{\text{disloc}, t} = L_{\text{rem}, t} - L_{\text{rem, exp}, t}$ (`line_dislocation_home`; `< 0` lebih pro-Home, `> 0` lebih pro-Away).
+- **Dislokasi Perspektif Favorit Pre-Match (`line_dislocation_fav`):** $-\Delta L_{\text{disloc}, t}$ bila Home Favorit, $+\Delta L_{\text{disloc}, t}$ bila Away Favorit (`> 0` = pasar live *upgrade* Favorit melampaui peluruhan linier; `< 0` = pasar live *downgrade* Favorit).
+- **Temuan Empiris *Trailing-Team Attack Boost*:** Saat Favorit tertinggal (`Fav_Trailing`), median `line_dislocation_fav` naik progresif (`+0,044` di `G1_INSTANT` -> **`+0,115`** di `G1+10` -> **`+0,133`** di `G1+15` -> **`+0,125`** di `HT` -> **`+0,139`** di `M50`), sedangkan saat Favorit memimpin (`Fav_Leading`), median `line_dislocation_fav` justru turun ke **`-0,039`** (`G1+10`) dan **`-0,050`** (`G1+15`)! Pasar 1xBet secara sistematis memodelkan efek skor-dependen (tim tertinggal bermain lebih ofensif, tim unggul lebih defensif).
+
+#### 4. Keluarga 4 — Matriks Status Skor × Peran Pre-Match (`checkpoints[tag].score_context` & level match)
+- Variabel: `prematch_favorite_side` (`home`/`away`/`dnb`), `prematch_fav_handicap_abs`, `prematch_fav_tier` (`dnb` `285`, `slight_025_050` `993`, `moderate_075_100` `450`, `strong_125_175` `315`, `heavy_ge_200` `162`), `fav_score_diff`, `match_state_role` (`Fav_Leading_+2+`, `Fav_Leading_+1`, `Fav_Drawing_0-0`, `Fav_Drawing_Goals`, `Fav_Trailing_-1`, `Fav_Trailing_-2-`, `DNB_*`), `leading_side`, `leading_role`, `first_goal_minute`, `first_goal_time_bucket`, `first_goal_scorer_role`.
+- Kepadatan sel utama pada `LIVE_M50` (`N=1.734`): `Fav_Drawing_0-0` (`441`), `Fav_Leading_+1` (`409`), `Fav_Leading_+2+` (`223`), **`Fav_Trailing_-1` (`215`)**, `Fav_Drawing_Goals` (`179`), `Fav_Trailing_-2-` (`43`), `DNB_*` (`224`). Pada `GOAL_1_INSTANT` (`N=1.666`): **`Fav_Leading_+1` (`952`)**, **`Fav_Trailing_-1` (`469`)**, `DNB_HomeLead` (`108`), `DNB_AwayLead` (`96`).
+
+#### 5. Keluarga 5 — Dinamika Pasca-Gol (`post_goal_dynamics.goal_1` & `goal_2`)
+- Variabel: `scoring_side`, `scoring_role`, `minute_scored`, `goal_time_bucket`, `is_score_synced_instant`, `instant_dislocation_scorer`, `drift_dir_{0_10, 0_15, 10_15}` (`with_scorer` / `against_scorer` / `unchanged_or_both`), `delta_prob_scorer_pp_{0_10, 0_15, 10_15}`, `bullish_line_shift_scorer_{0_10, 0_15, 10_15}`, dan pola 3-titik `bounce_pattern_3pt` (`continued_against_scorer`, `continued_with_scorer`, `bounce_with_scorer_after_10m`, `bounce_against_scorer_after_10m`, `early_hold_*`, `delayed_*`, `flat`).
+- **Temuan Kunci Pasca-Gol ke-1 (`is_score_synced_instant == True`):** Dalam 10 menit pertama tanpa gol tambahan (`N = 1.025`), **`775` (`75,6%`) bergerak `against_scorer`** (gabungan *time-decay* Formula A + *mean reversion*), hanya **`178` (`17,4%`) bergerak `with_scorer`**, dan `72` (`7,0%`) datar. Pada 3-titik (`INSTANT -> +10 -> +15`, `N = 780`): `continued_against_scorer` (`332`, 42,6%), `bounce_with_scorer_after_10m` (`145`, 18,6%), `early_hold_against_scorer` (`96`, 12,3%), `continued_with_scorer` (`70`, 9,0%), `bounce_against_scorer_after_10m` (`47`, 6,0%).
+
+#### 6. Keluarga 6 — *Pre-Match Momentum Carryover* (`prematch_summary` + `live_segments.pre10m_to_m1`)
+- Memuat seluruh fitur 3-titik Pre-Match (`movement_group_{cum,seg1,seg2}`, `dropped_side_*`, `delta_drop_*`, `drop_rise_pattern_*`, `margin_delta_pp_cum`, `trajectory_pattern`, `main_line_shift_pattern`, `pre_10m_main_balance_label`, `pre_10m_main_margin_pct`) **plus** status pemicuan 4 aturan Alert Pre-Match (`V3_OVR_E5 = 43`, `V3_WK_E1 = 39`, `V3_WK_E2 = 38`, `SNIPER_TB02_TB01 = 30`) dan jembatan `PRE_10M -> LIVE_M1` untuk menguji konfirmasi vs pembalikan momentum Pre-Match ke Live.
+
+#### 7. Keluarga 7 — Momentum Statistik Pertandingan (`checkpoints[tag].live_stats_features`)
+- Tersedia pada **`98,85%`** checkpoint live (`tabloStats`) dan **`99,93%`** (`overUnder`):
+  - Diferensial langsung (perspektif Home): `sot_diff`, `total_shots_diff`, `da_diff`, `da_home_share`, `da_per_min_total`, `attacks_diff`, `corners_diff`, `possession_diff`, `yellow_cards_diff`, `red_cards_diff`, **`man_advantage_home`** (`red_a - red_h`), `has_any_red_card`, `xg_diff` (tersedia `21–25%` laga tier atas).
+  - Indeks komposit terstandarisasi bebas-lookahead: **`stats_dominance_index_home`** ($\in [-1, +1]$, bobot: 35% `sot_diff`, 25% `total_shots_diff`, 20% `da_home_share`, 10% `corners_diff`, 10% `possession_diff`) dan klasifikasi **`stats_vs_score_state`** untuk mendeteksi *Unlucky Trailing / Score-Stats Contradiction*: contoh pada `LIVE_M50` (`N=1.734`) terdapat **`114` laga `away_leads_but_home_dominates`** dan **`94` laga `home_leads_but_away_dominates`** (`208` laga kontradiksi statistik vs skor!), serta `106` laga dengan kartu merah aktif!
+  - Fitur tempo Over/Under: `ou_main_line`, `ou_prob_over_novig`, `ou_margin_pct`, **`ou_expected_rem_goals`**.
+
+#### 8. Keluarga 8 — Kualitas Pasar Live, Kalender WIB, & Split Kronologis
+- `market_balance_label` live (`balanced` vs `skewed`), `margin_pct` live, **`live_margin_tier`** (`ultra_tight_le5` `<=5,0%`, `std_live_5_6` `(5,0, 6,0]%`, `elevated_6_7` `(6,0, 7,0]%`, `skewed_gt7` `>7,0%`), `market_source`, `pre_10m_main_balance_label` (proksi liga tier-atas), `events_count`, `events_count_ge_200`, `day_type` WIB (`weekend` / `normal_day`), `live_split` (`discovery` / `holdout_oos`), dan flag anomali `has_live_score_reversal_anomaly`.
+
+> **[5 MANDAT ANTI-CONFOUNDING WAJIB BAGI TAHAP 2 (`quant-modeler`) & TAHAP 3 (`backtester-qa`)]**
+> 1. **Gunakan Mutlak Formula A (`settle_asian_handicap_outcome`)** untuk seluruh evaluasi Live; dilarang keras memakai `0-0` Reset (Formula B).
+> 2. **Bedakan *Time-Decay Drift* vs *Active Repricing*:** Pada `ref_handicap_line != 0` di segmen tanpa gol (`M1->M10`, `M10->M20`, `G1_INSTANT->+10`), berjalannya waktu secara mekanis menggerakkan odds ke arah `receiving_drop` / `against_scorer` (`75,6%` pasca gol ke-1). Arah sebaliknya (`giving_drop` / `with_scorer`) adalah sinyal informasi aktif melawan time-decay — wajib dipisahkan dan diuji terpisah!
+> 3. **Isolasi `is_score_synced_with_goal_tag == True` pada Strategi `GOAL_*`:** Wajib menyaring `40` kasus `GOAL_1_INSTANT` ber-skor `0-0` (dan cek sensitivitas terhadap `15` laga `has_live_score_reversal_anomaly`) agar sinyal pasca-gol bersih dari gol batal VAR.
+> 4. **Pisahkan Kualitas Liga vs Likuiditas Live:** Karena `balanced` di Live berjumlah `58–77%`, gunakan `pre_10m_main_balance_label` (`14,6%`) sebagai proksi tier liga papan atas dan `live_margin_tier` sebagai proksi vig live.
+> 5. **Disiplin OOS Ketat (`Discovery-First -> Frozen Holdout OOS`):** Seluruh eksplorasi, optimasi *threshold*, dan seleksi kandidat `EffWR > 80%` **WAJIB dikunci terlebih dahulu pada `live_split == 'discovery'` (`N = 1.428`)**, lalu diuji **sekali jalan tanpa *refitting*** pada **`live_split == 'holdout_oos'` (`N = 777`)** lengkap dengan Wilson 95% CI, uji signifikansi, uji konsentrasi liga (`HHI` & Leave-Top-2-Out), dan uji koreksi *multiple testing* (White's Reality Check / FDR) agar tidak ada artefak *data-mining* lolos sebagai strategi produksi.
+
+---
+
+### F. Verifikasi Artefak Offline Tunggal `pipeline_state/dataset_live_full.json`
+
+- **Lokasi & Ukuran:** `pipeline_state/dataset_live_full.json` (**`76,61 MB`**, `schema_version = "live_full_v1"`).
+- **Isi Terverifikasi (`100%` lolos self-check pasca-simpan):**
+  - `2.205` objek laga `full_complete` (`external_api`) terurut kronologis (`Discovery = 1.428`, `Holdout OOS = 777`, `0` overlap timestamp).
+  - `22.465` checkpoint deduped (`66.785` baris odds; `1–3` baris per checkpoint; tepat `1` `is_main_balanced` per checkpoint; `0` pelanggaran no-vig; `live_stats_features` tersimpan 1x per checkpoint).
+  - `3.417` `goal_events`, `prematch_summary` 3-titik + 4 flag alert Pre-Match, `16` segmen transisi `live_segments`, serta `post_goal_dynamics` (`goal_1` & `goal_2`).
+- **Mandat Egress:** Tahap 2 (`quant-modeler`), Tahap 3 (`backtester-qa`), dan Tahap 4 (`python-programmer`) **wajib bekerja 100% offline** dari `pipeline_state/dataset_live_full.json` (`0` query ulang ke Supabase).

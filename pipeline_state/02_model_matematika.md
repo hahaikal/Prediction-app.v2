@@ -2394,3 +2394,326 @@ Untuk menjamin kartu pesan Telegram informatif, 100% deterministik, dan **bebas 
    - Uji titik batas presisi (`delta_drop` tepat `0.12`, `0.15`, `0.18`, `0.20`; `asymmetry_diff` tepat `0.01`; `margin_delta_pp` tepat `-0.50`; `L_ref = 0.00` DNB; `'both_drop'`; snapshot `PRE_1H` hilang/parsial; `PRE_30M` hilang namun 3-titik utuh; batas waktu WIB Jumat `12:00:00` & Senin `12:00:00`; serta simulasi kegagalan jaringan HTTP Telegram agar tidak membatalkan penyimpanan DB).
 3. **Kontrak Implementasi Modular (`python-programmer`):**
    - Evaluasi wajib memakai satu pemanggilan tunggal `deduplicate_snapshot_rows` $\to$ `build_trajectory_match_record` pada saat `PRE_10M` tersimpan, menyimpan setiap aturan terpicu ke `public.rule_evaluations` (`line_at_trigger = ref_handicap_line` perspektif Home), menjalankan operator `CONFLUENCE MERGE` + `CONFLICT SUPPRESS` untuk mengirim maksimal **1 pesan Telegram per pertandingan**, dan melakukan *silent settlement* di `FTSettlementWorker` khusus `score_source == 'external_api'` tanpa mengirim pesan Telegram kedua.
+
+
+---
+
+## 11. Milestone 2 — Pemodelan Matematika Pertandingan LIVE (5 Pilar Analitik, Model Probabilistik OOS, & Audit `EffWR > 80%`)
+
+Bagian ini menyajikan formulasi matematika presisi dan hasil simulasi kuantitatif 100% offline (`0` query Supabase) pada **`pipeline_state/dataset_live_full.json`** (**`N = 2.205`** pertandingan `full_complete`, `100%` skor `external_api` True FT 90', `66.785` snapshot, `3.417` `goal_events`, `98,85%` `tabloStats`, `99,93%` `overUnder`). Seluruh output numerik presisi disimpan secara terprogram pada **`pipeline_state/quant_live_results.json`** (`schema_version = "quant_live_v1"`).
+
+---
+
+### 11.1 Kerangka Matematika Live, Konvensi Formula A, Split Anti-Leakage, & Audit Sensitivitas Anomali
+
+#### A. Persamaan Settlement Formula A & Metrik Evaluasi Kanonik
+Berdasarkan pembuktian empiris `pipeline_state/01_analisis.md` §12.B, seluruh pasar Live Asian Handicap 1xBet (`std_hdp`, `asian_hdp`, `synthetic_0.5`) 100% menganut **Formula A (*Full-Match Total Score AH*)**. Untuk taruhan sisi $s \in \{\text{home}, \text{away}\}$ pada garis handicap live $L_{\text{live}, H}$ dengan odds eksekusi $O_s$ dan skor akhir penuh $(\text{FT}_H, \text{FT}_A)$:
+$$d_A(s) = \begin{cases} (\text{FT}_H - \text{FT}_A) + L_{\text{live}, H}, & s = \text{home} \\ (\text{FT}_A - \text{FT}_H) - L_{\text{live}, H}, & s = \text{away} \end{cases}$$
+yang dievaluasi secara eksak lewat `src.rules.base.settle_asian_handicap_outcome` menjadi $\omega \in \{\text{win}, \text{half\_win}, \text{push}, \text{half\_lose}, \text{lose}\}$.
+
+Untuk menjaga konsistensi penuh dengan Bagian 1–10 (`src/analysis/prematch_drop.py`) sekaligus presisi kalibrasi probabilitas terhadap `prob_novig` pada garis seperempat (*quarter lines* $\pm 0.25, \pm 0.75$), setiap sel evaluasi melaporkan **dua** metrik *win rate* secara berdampingan:
+$$\text{EffWR} = \frac{W + 0.5\,HW}{W + HW + HL + L} \times 100\%, \qquad \text{SubbetWR} = \frac{W + 0.5\,HW}{W + 0.5\,HW + 0.5\,HL + L} \times 100\%$$
+- **`EffWR`** (kanonik konservatif proyek, selalu $\le \text{SubbetWR}$ pada garis seperempat karena menghitung `HW`/`HL` sebagai 1 percobaan penuh di penyebut) menjadi ukuran wajib klaim strategi dan target **`EffWR > 80%` (Poin 1)**.
+- **`SubbetWR`** adalah metrik kalibrasi matematis eksak yang sebanding langsung dengan probabilitas adil pasar $\mathbb{E}[p_{\text{novig}}]$ (karena taruhan seperempat bola secara aljabar merupakan pembelahan 50/50 antara taruhan penuh dan push), sehingga selisih *over-market edge* diukur melalui $\text{Edge}_{\text{sub}} = \text{SubbetWR} - \mathbb{E}[p_{\text{novig}}]$.
+
+#### B. Protokol Split Kronologis Anti-Leakage & Audit Sensitivitas Anomali
+- **Split Kronologis Ketat (Batas `2026-11-29T08:00:00+07:00 WIB`, `0` overlap):**
+  - **`discovery`** *(In-Sample)*: **`1.428` laga (`64,76%`)** — 22 Nov 05:00 s/d 29 Nov 07:30 WIB (`871` `weekend`, `557` `normal_day`, **7/7 hari WIB penuh**).
+  - **`holdout_oos`** *(True Chronological Holdout OOS)*: **`777` laga (`35,24%`)** — 29 Nov 08:00 s/d 1 Des 14:00 WIB (`628` `weekend`, `149` `normal_day`).
+- **Audit Isolasi Anomali (`15` laga `has_live_score_reversal_anomaly = True` [`12` Discovery, `3` Holdout OOS] & `40` `GOAL_1_INSTANT` `is_score_synced_with_goal_tag = False` [`29` Discovery, `11` Holdout OOS]):**
+
+| Masking Populasi pada `GOAL_1_INSTANT` | `Follow Home` (`N (Dec)` \| `EffWR` \| `SubbetWR` \| `ROI`) | `Follow Trailing Team` (`N (Dec)` \| `EffWR` \| `SubbetWR` \| `ROI`) |
+| :--- | :--- | :--- |
+| 1. Raw *(termasuk `40` unsynced + `15` reversal)* | `1.666 (1.558)` \| `45,31%` \| `48,88%` \| `-6,82%` (`-113,63u`) | `1.626 (1.521)` \| `51,02%` \| `55,09%` \| **`+3,65%`** (`+59,38u`) |
+| **2. Synced Only** *(`is_score_synced == True`, standar `GOAL_*`)* | `1.626 (1.521)` \| `45,36%` \| `48,99%` \| `-6,61%` (`-107,51u`) | `1.626 (1.521)` \| `51,02%` \| `55,09%` \| **`+3,65%`** (`+59,38u`) |
+| **3. Clean Strict** *(Synced + Eksklusi `15` reversal anomaly)* | `1.613 (1.509)` \| `45,39%` \| `49,05%` \| `-6,50%` (`-104,84u`) | `1.613 (1.509)` \| `50,83%` \| `54,92%` \| **`+3,36%`** (`+54,12u`) |
+
+> **Kesimpulan Isolasi Anomali:** Seluruh sinyal `GOAL_*` wajib menggunakan `is_score_synced_with_goal_tag == True` (menyaring `40` `GOAL_1_INSTANT` ber-skor `0-0`, `51` `GOAL_1_PLUS_10`, `35` `GOAL_2_INSTANT`). Eksklusi `15` laga anomali VAR hanya menggeser `Follow Trailing` sebesar **`-0,19 pp` EffWR (`-0,29 pp` ROI)** dan **0,00 pp** pada mayoritas kandidat Master Live v1 (Tabel 11.6.B kolom `Clean`) — membuktikan tidak ada satu pun sinyal yang berasal dari artefak anomali feed.
+
+---
+
+### 11.2 Pilar L1 — Benchmark Agregat Live, Matriks Status Skor × Peran Pre-Match, & Efisiensi Pasar Live
+
+#### Tabel 11.2.A — Benchmark Baseline Lintas 10 Checkpoint Live Utama (`Overall` / `Discovery` / `Holdout OOS` / `Weekend` vs `Normal Day`)
+
+| Checkpoint (`Synced`) | Strategi Baseline | **`Overall` (`N (Dec)` \| `EffWR` \| `SubbetWR` \| `ROI`)** | **`Discovery` (`1.428`)** | **`Holdout OOS` (`777`)** | **`Weekend` vs `Normal Day` (`ROI` \| `p_diff`)** |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`LIVE_M1`** | `Follow Home` | `2.063 (1.934)` \| `48,32%` \| `51,87%` \| `-1,71%` (`-35,20u`) | `48,67%` \| `-1,19%` | `47,68%` \| `-2,62%` | WK `-2,93%` vs ND `+0,84%` ($p=0,305$) |
+| | `Follow Pre-Match Fav` | `1.801 (1.722)` \| `46,63%` \| `50,27%` \| `-4,32%` (`-77,85u`) | `46,03%` \| `-5,31%` | `47,68%` \| `-2,58%` | WK `-3,59%` vs ND `-5,87%` ($p=0,697$) |
+| **`LIVE_M10`** | `Follow Home` | `1.599 (1.487)` \| `48,32%` \| `52,29%` \| `-1,00%` (`-15,98u`) | `49,05%` \| `+0,44%` | `47,04%` \| `-3,53%` | — |
+| | `Follow Pre-Match Fav` | `1.393 (1.326)` \| `45,97%` \| `50,04%` \| `-4,69%` (`-65,28u`) | `45,41%` \| `-5,53%` | `46,93%` \| `-3,21%` | — |
+| **`LIVE_M20`** | `Follow Home` | `1.196 (1.107)` \| `47,83%` \| `52,17%` \| `-1,18%` (`-14,07u`) | `49,06%` \| `+0,32%` | `45,75%` \| `-3,74%` | WK `-2,63%` vs ND `+1,89%` ($p=0,291$) |
+| | `Follow Pre-Match Fav` | `1.035 (985)` \| `44,37%` \| `48,66%` \| `-6,51%` (`-67,34u`) | `43,70%` \| `-8,22%` | `45,45%` \| `-3,63%` | WK `-5,90%` vs ND `-7,79%` ($p=0,918$) |
+| **`LIVE_HT`** | `Follow Home` | `676 (615)` \| `41,63%` \| `46,50%` \| `-10,06%` (`-68,02u`) | `41,83%` \| `-9,63%` | `41,22%` \| `-10,91%` | WK `-9,76%` vs ND `-10,83%` ($p=0,819$) |
+| | `Follow Leading` / **`Trailing`** | Lead `44,37%` (`-6,30%`) / Trail `45,63%` (`-3,65%`) | Trail `46,01%` (`-2,09%`) | Trail `44,87%` (`-6,77%`) | Trail WK `-2,14%` vs ND `-7,82%` ($p=0,690$) |
+| **`LIVE_M50`** | `Follow Home` | `1.734 (1.558)` \| `43,90%` \| `49,23%` \| `-5,39%` (`-93,49u`) | `43,91%` \| `-5,59%` | `43,89%` \| `-5,04%` | WK `-4,72%` vs ND `-6,75%` ($p=0,540$) |
+| | `Follow Leading` / **`Trailing`** | Lead `43,37%` (`-6,34%`) / Trail `45,63%` (`-2,79%`) | Trail `45,09%` (`-3,40%`) | Trail `46,63%` (`-1,70%`) | Trail WK `-1,80%` vs ND `-4,83%` ($p=0,446$) |
+| **`GOAL_1_INSTANT`** | **`Follow Leading Team`** | `1.626 (1.521)` \| **`41,58%`** \| `44,91%` \| **`-13,44%`** (`-218,52u`) | `41,56%` \| **`-13,01%`** | `41,64%` \| **`-14,22%`** | WK `-14,31%` vs ND `-11,63%` ($p=0,740$) |
+| | **`Follow Trailing Team`** *(Fade Scorer)* | **`1.626 (1.521)` \| `51,02%` \| `55,09%` \| `+3,65%` (`+59,38u`)** | **`50,51%` \| `+3,22%`** | **`51,95%` \| `+4,43%`** | WK **`+4,46%`** vs ND **`+1,96%`** ($p=0,542$) |
+| **`GOAL_1_PLUS_10`** | `Follow Leading` / `Trailing` | Lead `45,70%` (`-4,98%`) / Trail `46,32%` (`-4,45%`) | Trail `45,02%` (`-6,29%`) | Trail `48,68%` (`-1,19%`) | Trail WK `-4,07%` vs ND `-5,28%` ($p=0,919$) |
+| **`GOAL_1_PLUS_15`** | `Follow Leading` / `Trailing` | Lead `45,66%` (`-5,07%`) / Trail `46,32%` (`-4,74%`) | Trail `45,48%` (`-6,22%`) | Trail `47,79%` (`-2,20%`) | — |
+| **`GOAL_2_INSTANT`** | `Follow Leading` / **`Trailing`** | Lead `43,15%` (`-10,83%`) / Trail `49,57%` (`+0,80%`) | Trail `51,24%` (`+4,42%`) | Trail `46,89%` (`-4,99%`) | Trail WK `+1,68%` vs ND `-0,78%` ($p=0,731$) |
+| **`GOAL_2_PLUS_10`** | `Follow Leading` / `Trailing` | Lead `42,32%` (`-9,47%`) / Trail `47,72%` (`-0,22%`) | Trail `48,68%` (`+2,40%`) | Trail `46,07%` (`-4,93%`) | — |
+
+> **Temuan Struktural Utama L1 (*Instant Post-Goal Overreaction*):**
+> 1. Pada **`GOAL_1_INSTANT`** (`N = 1.626` synced), pasar live 1xBet secara sistematis **meng-*overprice* tim yang baru saja mencetak gol** (`Follow Leading Team` merugi **`-13,44%` ROI / `-218,52u`**, identik di Discovery `-13,01%` & Holdout OOS `-14,22%`), sehingga strategi naif tanpa filter sekalipun (**`Follow Trailing Team`**) langsung mencetak **`+3,65%` ROI (`+59,38u`, `SubbetWR 55,09%` vs no-vig `49,88%`, $+5,22\text{ pp}$)** di **kedua split** (`Discovery +3,22%`, `Holdout OOS +4,43%`) maupun **kedua rezim hari** (`Weekend +4,46%`, `Normal Day +1,96%`)!
+> 2. Keunggulan ini **menghilang dalam 10 menit** di `GOAL_1_PLUS_10` (`-4,45%` ROI) dan `GOAL_1_PLUS_15` (`-4,74%` ROI), seiring 75,6% pasar terkoreksi `against_scorer`. Efek serupa muncul ringan pada `GOAL_2_INSTANT` (`+0,80%` ROI) dan tidak ada perbedaan kalender signifikan (`p > 0,29`) pada seluruh baseline Live.
+
+#### Tabel 11.2.B — Matriks Status Skor × Peran Pre-Match (Home vs Away) & Hukum Peluruhan Waktu Gol (`first_goal_time_bucket`)
+
+| Checkpoint & Sel Status Skor × Peran | Sisi Taruhan | **`Overall` (`N (Dec)` \| `EffWR` \| `SubbetWR` \| `ROI`)** | **`Discovery`** | **`Holdout OOS`** |
+| :--- | :--- | :--- | :--- | :--- |
+| **`GOAL_1_INSTANT`** · **`Fav_Trailing_-1` (All)** | Follow Pre-Match Fav | **`469 (446)` \| `52,47%` \| `57,00%` \| `+7,01%` (`+32,87u`)** | `51,19%` \| `+4,89%` | **`54,97%` \| `+11,10%`** |
+| &nbsp;&nbsp;↳ `Fav_Trailing_-1` · **Home Fav** *(Away Underdog Lead)* | Follow Home Fav | `287 (275)` \| **`53,27%`** \| `57,34%` \| **`+7,87%`** (`+22,60u`) | `51,08%` \| `+4,03%` | **`57,78%` \| `+15,77%`** |
+| &nbsp;&nbsp;↳ `Fav_Trailing_-1` · **Away Fav** *(Home Underdog Lead)* | Follow Away Fav | `182 (171)` \| `51,17%` \| `56,45%` \| **`+5,64%`** (`+10,27u`) | `51,36%` \| `+6,32%` | `50,82%` \| **`+4,45%`** |
+| **`GOAL_1_INSTANT`** · `Fav_Leading_+1` (All) | Follow Fav / **Fade (Dog)** | Fav `41,77%` (`-12,88%`) / Dog `50,55%` (`+2,88%`) | Fav `-13,68%` | Fav `-11,50%` |
+| **`GOAL_1_INSTANT`** · **`DNB_AwayLead`** vs `DNB_HomeLead` | Follow Leader | AwayLead `96(80)` **`55,62% / +7,67%`** vs HomeLead `37,64% / -20,67%` | `+8,29%` / `-15,56%` | `+6,54%` / `-31,33%` |
+| **`GOAL_1_PLUS_10`** · **`DNB_AwayLead`** | Follow Away Leader | **`64 (56)` \| `62,50%` \| `66,04%` \| `+21,36%` (`+13,67u`)** | `59,21%` \| `+17,43%` | **`69,44%` \| `+28,86%`** |
+| **`LIVE_M50`** · **`Fav_Drawing_Goals` (`1-1+`)** | Follow Pre-Match Fav | **`179 (163)` \| `51,23%` \| `57,39%` \| `+7,82%` (`+14,00u`)** | `47,62%` \| `+3,01%` | **`57,76%` \| `+16,46%`** |
+| **`LIVE_M50`** · `Fav_Trailing_-1` · Home Fav vs Away Fav | Follow Fav | HomeFav `135(126)` `49,21% (+3,19%)` vs AwayFav `36,00% (-13,81%)` | `+3,97%` / `-19,22%` | `+1,12%` / `-4,31%` |
+| **`LIVE_HT`** · `Fav_Leading_+1` · Home Fav | **Follow Away Dog** | `115 (108)` \| `52,78%` \| `57,87%` \| **`+8,05%`** (`+9,26u`) | `54,23%` \| `+11,43%` | `50,00%` \| `+1,96%` |
+| *Waktu Gol `GOAL_1_INSTANT`:* **`early_1_15` (`1–15'`)** | `Fav_Leading` / `Fav_Trailing` | FavLead `46,77% (-5,00%)` \| FavTrail `48,96% (-1,58%)` | `-5,05%` / `-1,91%` | `-4,91%` / `-0,92%` |
+| *Waktu Gol `GOAL_1_INSTANT`:* **`mid_16_30` (`16–30'`)** | `Fav_Leading` / **`Fav_Trailing`** | FavLead `41,31% (-13,01%)` \| **FavTrail `142(134)` `55,60% (+14,32%)`** | Trail `+9,86%` | **Trail `60,00% (+21,38%)`** |
+| *Waktu Gol `GOAL_1_INSTANT`:* **`late_1h_31_45` (`31–45'`)** | `Fav_Leading` / **`HomeLead->Trail`** | FavLead `35,23% (-24,82%)` \| **HomeLead->Trail `200(183)` `56,83% (+14,33%)`** | `+6,84%` | **`62,33% (+26,05%)`** |
+| *Waktu Gol `GOAL_1_INSTANT`:* **`early_2h_46_50` (`46–50'`)** | `Fav_Leading` / **`HomeLead->Trail`** | **FavLead `25,47% (-33,99%)`** \| **HomeLead->Trail `57(53)` `59,43% (+24,04%)`** | `+21,02%` | **`65,79% (+28,84%)`** |
+
+> **Hukum Monotonik Waktu Gol (`GOAL_1_INSTANT`):** Overreaksi harga pasca-gol ke-1 meningkat **secara monotonik** terhadap menit gol: performa `Fav_Leading` merosot tajam dari **`-5,00%`** (`1–15'`) $\to$ **`-13,01%`** (`16–30'`) $\to$ **`-24,82%`** (`31–45'`) $\to$ **`-33,99%`** (`46–50'`). Secara mekanis, ketika gol pertama tercipta di menit `>= 16` (terutama `31–50'`), waktu tersisa $\tau_t$ semakin sempit sementara lonjakan garis Formula A (`-1,25` hingga `-1,75`) memberi bantalan handicap besar bagi tim tertinggal.
+
+#### Tabel 11.2.C — Efisiensi Pasar Live (`live_margin_tier` & `pre_10m_balance`) serta Ablasi Mekanisme `GOAL_1_INSTANT` (`Follow Trailing`)
+
+| Dimensi / Lapisan Ablasi pada `GOAL_1_INSTANT` (`Follow Trailing`) | **`Overall` (`N (Dec)` \| `EffWR` \| `SubbetWR` \| `ROI`)** | **`Discovery`** | **`Holdout OOS`** | Interpretasi Mikrostruktur |
+| :--- | :--- | :--- | :--- | :--- |
+| `pre_10m_balance == 'balanced'` *(Liga papan atas, 15%)* | `242 (223)` \| `48,88%` \| `52,66%` \| `+0,37%` (`+0,89u`) | `+8,45%` | **`-17,98%`** | Pasar top-tier sangat efisien — **hindari fade buta** |
+| **`pre_10m_balance == 'skewed'`** *(Non-top-tier, 85%)* | `1.384 (1.298)` \| `51,39%` \| `55,51%` \| **`+4,23%`** (`+58,49u`) | `+2,22%` | **`+7,71%`** | Template harga otomatis lamban -> sumber utama alpha |
+| `live_margin_tier == 'ultra_tight_le5'` (`<= 5%`) | `269 (241)` \| `47,72%` \| `52,51%` \| `+0,68%` | `+5,77%` | `-11,58%` | Pasar likuid tajam, tidak ada overreaksi persisten |
+| **`live_margin_tier == 'std_live_5_6'`** (`(5%, 6%]`) | `663 (618)` \| `51,05%` \| `55,64%` \| **`+5,35%`** (`+35,47u`) | `+1,84%` | **`+11,41%`** | Zona likuiditas menengah dengan *mispricing* stabil |
+| **`live_margin_tier == 'elevated_6_7'`** (`(6%, 7%]`) | `485 (462)` \| **`54,98%`** \| `58,59%` \| **`+8,72%`** (`+42,27u`) | **`+7,45%`** | **`+10,79%`** | **Titik manis terbesar** antara inefisiensi & vig wajar |
+| `live_margin_tier == 'skewed_gt7'` (`> 7%`) | `209 (200)` \| `45,75%` \| `48,41%` \| `-9,66%` (`-20,18u`) | `-5,53%` | `-17,19%` | Vig protektif ekstrem memakan seluruh *edge* |
+| *Ablasi 1:* **`min >= 16`** *(Seluruh sumber & margin)* | **`913 (846)` \| `54,02%` \| `58,82%` \| `+9,64%` (`+87,98u`)** | **`+10,60%`** | **`+7,97%`** | Sinyal struktural luas bervolume tinggi |
+| *Ablasi 2:* **`min >= 16` + `tier_5_7`** (`5% < m <= 7%`) | **`656 (612)` \| `56,21%` \| `61,26%` \| `+13,77%` (`+90,32u`)** | **`+11,14%`** | **`+17,98%`** | Menghapus pasar efisien `<=5%` & vig `>7%` |
+| *Ablasi 3:* **`min >= 16` + `elevated_6_7`** (`6% < m <= 7%`) | **`266 (254)` \| `60,43%` \| `65,18%` \| `+19,71%` (`+52,42u`)** | **`+20,65%`** | **`+18,17%`** | Stabil sempurna di kedua era (`60,5%` vs `60,3%`) |
+| *Ablasi 4:* `min >= 16` + `market_source == 'std_hdp'` | **`361 (294)` \| `61,90%` \| `61,90%` \| `+13,95%` (`+50,36u`)** | `+11,47%` | **`+17,77%`** | Efek pembulatan diskrit **0,50-gol** pada `std_hdp` |
+| *Ablasi 5:* **`min >= 16` + `elevated_6_7` + `non_quarter_line`** | **`132 (120)` \| `71,67%` \| `71,67%` \| `+31,91%` (`+42,12u`)** | **`71,62%` (`+30,94%`)** | **`71,74%` (`+33,49%`)** | **Zero shrinkage (`+0,12 pp` OOS) pada `N_dec = 120`!** |
+
+---
+
+### 11.3 Pilar L2 — Pergerakan Odds Live, Rentang Tipis (`0.02`/`0.03`/`0.05`), Fine-Grid `0.01`, & Simetri `drop_vs_rise` Live
+
+#### A. Pemisahan *Time-Decay Drift* vs *Active Repricing* di 12 Segmen Live (`score_unchanged == True`, `is_comparable == True`)
+
+Karena Formula A mengunci garis kumulatif $L_{\text{ref}}$, berjalannya waktu tanpa gol secara mekanis mendorong odds turun ke arah `receiving_drop` / `against_scorer` (*time-decay*), sedangkan pergerakan ke arah sebaliknya (`giving_drop` / `rom_giving_drop` / `with_scorer`) adalah **repricing aktif melawan *time-decay***:
+
+| Segmen Live | Kelompok Pergerakan | **Follow (`ALL` \| `OOS`)** | **Fade (`ALL` \| `OOS`)** | Karakteristik Mekanis |
+| :--- | :--- | :--- | :--- | :--- |
+| `pre10m_to_m1` | `giving_drop` (`365`) / `receiving_drop` (`397`) | giv `-7,44%` (`-0,93%`) \| rec `-6,97%` (`-15,26%`) | giv `-2,10%` (`-8,53%`) \| rec `-3,22%` (`+5,81%`) | Dominan kompresi vig kickoff (`Δm = -2,37 pp`) |
+| `m1_to_m10` | `giving_drop` (`238`) / `receiving_drop` (`1.014`) | giv `-9,91%` (`-3,63%`) \| rec `-6,56%` (`-7,50%`) | giv `+1,14%` (`-6,50%`) \| rec `-4,07%` (`-3,35%`) | Pasar cepat, Follow merugi di kedua arah |
+| `m10_to_m20` | `giving_drop` (`170`) / `receiving_drop` (`729`) | giv `-11,07%` (`-4,77%`) \| rec `-4,53%` (`-5,92%`) | giv **`+3,55%`** (`-0,77%`) \| rec `-6,23%` (`-5,91%`) | Awal overreaksi `giving_drop` saat `0-0` |
+| **`m1_to_m20`** | **`giving_drop` (`148`)** *(Active anti-decay)* | **`39,86%` \| `-19,79%` (`-15,68%` OOS)** | **`52,80%` (`56,98%` Sub) \| `+14,00%` (`+5,71%` OOS)** | **Fade anti-decay Favorit 0-0 sangat kuat!** |
+| | `receiving_drop` (`760`) *(Time-decay)* | `48,36%` \| `-6,60%` (`-9,18%` OOS) | `42,96%` \| `-3,98%` (`-1,48%` OOS) | Peluruhan waktu standar, efisien |
+| `m20_to_ht` | `receiving_drop` (`172`) | `54,14%` \| `+1,77%` (`+5,84%` OOS) | `33,43%` \| `-14,74%` (`-16,83%` OOS) | Drift `0-0` menuju HT mendukung penerima bola |
+| `m1_to_ht` | `receiving_drop` (`153`) | `56,00%` \| `+0,28%` (`+8,97%` OOS) | `35,00%` \| `-13,79%` (`-23,58%` OOS) | Konsisten dengan `m20_to_ht` |
+| `ht_to_m50` | `any_single_drop` (`476`) / `rom_giving_drop` (`56`) | all `50,23%` (`+0,27%` \| OOS **`+8,43%`**) \| romGiv OOS `+28,67%` | all `-10,56%` (`-19,96%` OOS) | Repricing awal babak 2 cenderung informatif |
+| `m1_to_m50` | `rom_giving_drop` (`22`) / `rom_receiving_drop` (`327`) | romGiv `-24,85%` (`-35,50%` OOS) \| romRec `-3,98%` | romGiv **`+20,81%`** (`+33,19%` OOS) | Anti-decay `0-0` 50 menit -> Fade unggul |
+| **`g1_inst_to_p10`** | **`with_scorer` (`178`)** *(Active anti-decay)* | `48,45%` \| `-8,44%` (`-16,91%` OOS) | `45,34%` \| `-3,28%` (`+4,68%` OOS) | Mengejar pencetak gol 10m pasca-gol merugi |
+| | **`against_scorer` (`775`)** *(Decay + koreksi)* | `50,69%` \| `-3,44%` (`+0,57%` OOS) | `41,33%` \| `-7,44%` (`-11,31%` OOS) | Pasar mengoreksi overreaksi awal `GOAL_1_INSTANT` |
+| `g1_inst_to_p15` | `with_scorer` (`169`) / `against_scorer` (`582`) | with `-6,91%` (`-7,13%`) \| ag `-4,62%` (`+0,02%`) | with `-3,92%` (`-2,55%`) \| ag `-6,90%` (`-10,93%`) | Serupa dengan jendela `+10` |
+| `g1_p10_to_p15` | `with_scorer` (`234`) / `against_scorer` (`417`) | with `-7,37%` (`-6,16%`) \| ag `-1,37%` (`+2,17%`) | with `-2,44%` \| ag `-8,81%` (`-11,06%`) | Momentum lanjutan `+10->+15` masih pro `against_scorer` |
+| **`g2_inst_to_p10`** | **`rom_giving_drop` (`61`)** *(Active RoM Fav)* | **`63,93%` (`70,27%` Sub) \| `+25,28%` (`+26,09%` OOS)** | **`27,05%` \| `-39,67%` (`-32,63%` OOS)** | **Repricing aktif RoM Fav pasca Gol-2 sangat tajam!** |
+
+#### B. Rentang Tipis `delta_drop` (`0.03` / `0.05`) & Audit Fine-Grid `0.01` (*Discovery-Frozen -> Holdout OOS*)
+Pemindaian grid halus step `0,01` dikunci **100% di `discovery` (`N_dec >= 20`)** lalu diuji tanpa refitting di `holdout_oos` membuktikan **tingginya risiko overfitting grid tipis** pada segmen `m1_to_m10` dan `m1_to_m20` (mayoritas range optimum Discovery anjlok negatif di OOS, mis. `m1_to_m10 giving_drop fade (0.12, 0.17]` Discovery `+42,71%` $\to$ OOS `-36,82%`), namun menyisakan beberapa *pocket* yang konsisten di kedua era:
+
+| Segmen & Strategi Fine-Grid `0.01` *(Dikunci di `Discovery`)* | Rentang $\Delta O$ | **`Discovery` (`N (Dec)` \| `EffWR` \| `ROI`)** | **`Holdout OOS` (`N (Dec)` \| `EffWR` \| `ROI`)** | Status OOS |
+| :--- | :---: | :--- | :--- | :---: |
+| **`g1_inst_to_p10` · `receiving_drop` Follow** | `(0.11, 0.13]` | `31 (28)` \| `62,50%` \| `+15,96%` (`+4,95u`) | **`26 (24)` \| `77,08%` \| `+37,01%`** (`+9,62u`) | **SURVIVED** |
+| **`ht_to_m50` · `rom_receiving_drop` Follow** | `(0.12, 0.15]` | `22 (21)` \| `69,05%` \| `+30,63%` (`+6,74u`) | **`15 (15)` \| `63,33%` \| `+23,39%`** (`+3,51u`) | **SURVIVED** |
+| **`m10_to_m20` · `giving_drop` Fade** | `> 0.13` | `21 (21)` \| `57,14%` \| `+27,55%` (`+5,79u`) | **`11 (10)` \| `70,00%` \| `+61,67%`** (`+6,78u`) | **SURVIVED** |
+| **`m1_to_ht` · `all_single_drop` Follow** | `(0.21, 0.29]` | `23 (21)` \| `61,90%` \| `+13,50%` (`+3,10u`) | **`18 (18)` \| `77,78%` \| `+30,66%`** (`+5,52u`) | **SURVIVED** |
+| **`g1_inst_to_p10` · `against_scorer` Follow** *(Bin 0.05)* | `> 0.35` | `30 (29)` \| `65,52%` \| `+12,28%` (`+3,69u`) | **`16 (13)` \| `69,23%` \| `+25,30%`** (`+4,05u`) | **SURVIVED** |
+| *Contoh Gagal OOS:* `m1_to_m20` · `receiving_drop` Follow | `(0.11, 0.13]` | `29 (29)` \| `65,52%` \| `+24,84%` | `19 (19)` \| `28,95%` \| **`-33,08%`** | **COLLAPSED** |
+| *Contoh Gagal OOS:* `g1_inst_to_p15` · `with_scorer` Fade | `(0.06, 0.11]` | `28 (26)` \| `59,62%` \| `+21,60%` | `16 (16)` \| `25,00%` \| **`-43,43%`** | **COLLAPSED** |
+
+#### C. Analisis `drop_vs_rise` Live (`equal_sym`, `drop_gt_rise`, `rise_gt_drop`) & Dekomposisi Harmonik vs Margin-Driven
+Penggabungan 5 segmen intra-live non-tumpang-tindih (`m1_to_m10`, `m10_to_m20`, `ht_to_m50`, `g1_inst_to_p10`, `g1_p10_to_p15`, total **`N = 4.447`** single-side drop layak) menjawab tuntas apakah kelemahan `equal_sym` dari Pre-Match berlanjut di Live:
+
+| Pola / Dekomposisi (`Pooled Intra-Live` & Segmen Kunci, Follow) | `N (Dec)` | `Avg O` | $\mathbb{E}[p_{\text{novig}}]$ | **`EffWR`** | **`SubbetWR`** | **$\text{Edge}_{\text{sub}}$** | **`ROI` (ALL \| OOS)** | Uji vs `equal_sym` |
+| :--- | :---: | :---: | :---: | ---: | ---: | ---: | :---: | :---: |
+| **Pooled `eps=0,01` · `equal_sym`** | `2.164 (2.044)` | `1,842` | `51,28%` | `46,40%` | `50,80%` | `-0,48 pp` | `-5,73%` \| `-5,19%` | *Baseline* |
+| **Pooled `eps=0,01` · `drop_gt_rise`** | `655 (608)` | `1,905` | `50,67%` | `44,33%` | `48,96%` | `-1,72 pp` | `-8,08%` \| `-1,64%` | Terburuk (vig naik) |
+| **Pooled `eps=0,01` · `rise_gt_drop`** | **`1.628 (1.490)`** | `1,698` | `55,67%` | **`54,19%`** | **`57,93%`** | **`+2,25 pp`** | **`-1,65%` \| `-0,89%`** | **`+7,79 pp` ($z=4,57, p<10^{-5}$)** <br> OOS: `+7,72 pp` ($p=0,0072$) |
+| *Sensitivitas:* `eps=0,005` (`r>d` vs `eq`) / `eps=0,020` | `2.089` / `1.047` | — | — | `52,31%` / `56,03%` | `56,16%` / `59,63%` | — | `-3,30%` / `-0,84%` | `+5,35 pp` ($p=0,0031$) / `+9,00 pp` ($p<10^{-5}$) |
+| *Dekomposisi:* `harm_pos` vs `harm_neg` | `1.981` / `436` | `1,696` / `2,014` | `55,6%` / `48,4%` | `52,53%` / `43,54%` | `56,91%` / `47,00%` | `+1,30` / `-1,39 pp` | `-3,17%` / `-7,49%` | Seleksi odds pendek + edge ringan |
+| *Dekomposisi:* **`mdrv_pos` (vig turun)** vs `mdrv_neg` (vig naik) | `97 (92)` / `540 (532)` | `1,782` / `1,656` | `53,5%` / `56,5%` | **`53,80%`** / `48,12%` | **`57,89%`** / `54,35%` | **`+4,44`** / `-2,13 pp` | **`+1,05%` (`+10,83%` OOS)** / `-9,12%` | **Vig turun di Live = sinyal tajam!** |
+| **`ht_to_m50`** · `rise_gt_drop` vs `equal_sym` | `190 (172)` vs `209` | `1,691` vs `1,853` | `55,8%` vs `51,1%` | **`58,43%`** vs `45,48%` | **`63,21%`** vs `52,92%` | **`+7,43 pp`** | **`+5,82%` (`+11,31%` OOS)** | **`+12,95 pp` ($z=2,49, p=0,0128$)** |
+| **`g1_inst_to_p10`** · `rise_gt_drop` vs `equal_sym` | `445 (413)` vs `359` | `1,675` vs `1,827` | `56,5%` vs `51,7%` | **`57,02%`** vs `46,14%` | **`61,17%`** vs `50,24%` | **`+4,66 pp`** | **`+1,63%` (`+1,05%` OOS)** | **`+10,88 pp` ($z=2,97, p=0,0030$)** |
+
+> **Kesimpulan Kunci `drop_vs_rise` Live:** Kelemahan `equal_sym` dan `drop_gt_rise` dari Pre-Match **berlanjut secara sangat signifikan di Live** ($p < 10^{-5}$ keseluruhan, $p = 0,0072$ murni di Holdout OOS). Meskipun sebagian dari keunggulan mentah `+7,79 pp` `rise_gt_drop` berasal dari kelengkungan harmonik (`avg_odds = 1,70` vs `1,84`), **`rise_gt_drop` tetap menghasilkan *over-market edge* murni sebesar `+2,25 pp` (`+2,79 pp` OOS)** — dan mencapai **`+7,43 pp` (`+5,82%` ROI / `+11,31%` OOS)** di `ht_to_m50` serta **`+4,66 pp` (`+1,63%` ROI)** di `g1_inst_to_p10`.
+
+---
+
+### 11.4 Pilar L3 — 5 Faktor Baru Khusus LIVE (Dislokasi Kalibrasi $\alpha^*$, Pasca-Gol, `live_stats` & Kartu Merah, Tempo `O/U`, & *Pre-Match Carryover*)
+
+#### 1. Kalibrasi Empiris Dislokasi Live vs `PRE_10M` Closing Anchor (Hanya pada `Discovery`, $N_{\text{obs}} = 4.555$)
+Untuk memisahkan peluruhan waktu murni dari *overreaction* pasar live terhadap anchor `PRE_10M`, kita mengkalibrasi model peluruhan eksponen $\widehat{L}_{\text{rem}, H}(t; \alpha) = L_{\text{pre10}, H} \cdot \tau_t^{\alpha}$ dan regresi OLS terkoreksi skor **hanya pada `discovery`**:
+- **Kalibrasi $\alpha^*$ (`discovery` only):**
+  - Keseluruhan ($N=4.555$): **$\alpha^* = 0,87$** ($\text{RMSE} = 0,2537$ vs linier $\alpha=1,0$: $\text{RMSE} = 0,2569$).
+  - Skor Imbang ($S_H = S_A$, $N=1.407$): **$\alpha^* = 0,90$** ($\text{RMSE} = 0,2400$); Skor Tidak Imbang ($S_H \ne S_A$, $N=3.148$): **$\alpha^* = 0,85$** ($\text{RMSE} = 0,2594$).
+- **OLS Terkoreksi Skor (*Trailing-Team Attack Boost*):**
+  $$\widehat{L}_{\text{rem}, H}(t) = -0.0100 + 1.0547\,\big(\tau_t \cdot L_{\text{pre10}, H}\big) + 0.0284\,(S_H - S_A), \qquad \text{RMSE}_{\text{disc}} = 0.2532$$
+  Koefisien positif $\hat{\beta}_2 = +0,0284$ membuktikan secara kuantitatif bahwa ketika Home memimpin $+1$, garis sisa pertandingan Home bergeser naik $+0,028$ bola (pasar melemahkan tim unggul / memperkuat tim tertinggal).
+
+**Uji *Follow* (Sharp Info) vs *Fade* (Mean-Reversion) pada Dislokasi Ekstrem ($\Delta L_{\text{disloc}} = L_{\text{rem}, H} - \widehat{L}_{\text{rem}, H}$):**
+
+| Checkpoint & Ambang Dislokasi | **Follow Dislocation (`ALL` \| `OOS`)** | **Fade Dislocation — Mean Reversion (`ALL` \| `DISC` \| `OOS`)** | Kesimpulan |
+| :--- | :--- | :--- | :--- |
+| **`LIVE_M20`** · `linear >= 0,35` (`111`) | `37,50%` \| `-19,39%` (`-13,33%` OOS) | **`54,81%` (`59,38%` Sub) \| `+8,29%` (`+9,20u`)** \| DISC `+12,40%` \| OOS `+1,00%` | **Mean-Reversion Menang Telak** |
+| **`LIVE_M20`** · `linear >= 0,50` (`56`) | `37,04%` \| `-22,34%` (`-29,79%` OOS) | **`56,48%` (`60,40%` Sub) \| `+9,64%` (`+5,40u`)** \| DISC `+7,83%` \| **OOS `+13,15%`** | **Overreaksi Awal M20 Terkonfirmasi** |
+| **`LIVE_M20`** · **`fade_disloc >= 0,30` × `pick = Underdog`** (`106`) | — | **`62,02%` (`65,48%` Sub) \| `+19,52%` (`+20,69u`)** \| DISC `62,70% (+22,00%)` \| **OOS `60,98% (+15,59%)`** | **Asimetri Fundamental (Lihat Catatan!)** |
+| **`LIVE_M20`** · **`fade_disloc >= 0,30` × `pick = Underdog` + `pre10_skewed`** (`91`) | — | **`67,98%` (`70,76%` Sub) \| `+28,74%` (`+26,16u`)** \| DISC `67,86% (+29,36%)` \| **OOS `68,18% (+27,67%)`** | **Kandidat Struktural Utama (`LIVE_S05`)** |
+| **`LIVE_HT`** · `linear >= 0,35` (`90`) | `38,51%` \| `-17,87%` (`-29,01%` OOS) | **`54,02%` (`58,39%` Sub) \| `+6,91%` (`+6,22u`)** \| DISC `+2,34%` \| **OOS `+18,77%`** | Mean-Reversion konsisten di HT |
+| **`LIVE_HT`** · `score_adj_ols >= 0,50` (`36`) | `32,86%` \| `-31,36%` (`-41,39%` OOS) | **`62,86%` (`65,67%` Sub) \| `+19,86%` (`+7,15u`)** \| DISC `61,11% (+16,51%)` \| **OOS `68,75% (+29,91%)`** | Residual OLS ekstrem = overreaksi murni |
+| **`LIVE_M50`** · `linear >= 0,75` (`36`) | `31,82%` \| `-26,52%` (`-18,66%` OOS) | **`57,58%` (`64,41%` Sub) \| `+15,45%` (`+5,56u`)** \| DISC `58,00% (+17,56%)` \| **OOS `56,25% (+9,96%)`** | Hanya dislokasi ekstrem `>=0,75` layak di-fade di M50 |
+| **`GOAL_1_INSTANT`** · `linear >= 0,35` (`178`) | `39,12%` \| `-17,94%` (`-19,36%` OOS) | **`55,00%` (`58,44%` Sub) \| `+6,99%` (`+12,45u`)** \| DISC `+6,20%` \| **OOS `+8,72%`** | Sinergis kuat dengan overreaksi gol ke-1 |
+| **`GOAL_1_PLUS_10`** · `linear >= 0,50` (`47`) | `36,96%` \| `-24,86%` (`-52,70%` OOS) | **`57,61%` (`60,92%` Sub) \| `+11,80%` (`+5,55u`)** \| DISC `-6,95%` \| **OOS `73,68% (+39,44%)`** | Mean-reversion kuat di OOS (N kecil) |
+
+> **Penemuan Asimetri Dislokasi `LIVE_M20`:** Fading dislokasi `>= 0,30` di `LIVE_M20` **hanya bekerja saat pasar meng-upgrade Favorit** (sehingga Fade memilih **Pre-Match Underdog**: **`+19,52%` ALL / `+15,59%` OOS**, dan **`+28,74%` ALL / `+27,67%` OOS** pada `pre10_skewed`, bekerja identik di garis seperempat `+19,37%` maupun non-seperempat `+19,62%`!). Sebaliknya, ketika pasar live meng-upgrade Underdog di M20, mem-fade-nya (memilih Favorit) hancur **`-26,11%` ROI** (`33,70% EffWR`) — artinya **upgrade Favorit saat `0-0` di M20 adalah *sterile-pressure overreaction*, sedangkan upgrade Underdog adalah informasi tajam sejati**!
+
+#### 2. Dinamika Pasca-Gol (`GOAL_1` & `GOAL_2`, Synced), `live_stats` Momentum, Kartu Merah, Tempo `O/U`, & *Pre-Match Carryover*
+
+| Faktor Live (Pilar L3.2 – L3.5) | Checkpoint & Kondisi Spesifik | **`Overall` (`N (Dec)` \| `EffWR` \| `SubbetWR` \| `ROI`)** | **`Discovery`** | **`Holdout OOS`** |
+| :--- | :--- | :--- | :--- | :--- |
+| **Pasca-Gol 1:** `drift_with_scorer` × `dog` *(Fade Scorer)* | `GOAL_1_PLUS_10` | `117 (111)` \| `51,80%` \| `56,93%` \| `+5,84%` (`+6,83u`) | `49,24%` \| `+0,03%` | **`55,56%` \| `+14,50%`** |
+| **Pasca-Gol 1:** `continued_with_scorer` *(Fade Scorer)* | `GOAL_1_PLUS_15` | `70 (66)` \| `54,55%` \| `59,02%` \| `+9,32%` (`+6,52u`) | `53,85%` \| `+6,99%` | **`55,56%` \| `+12,81%`** |
+| **Pasca-Gol 1:** `unchanged_or_both` `0-1` *(Follow Scorer)* | `GOAL_1_PLUS_10` | `29 (25)` \| `66,00%` \| `68,75%` \| `+25,90%` (`+7,51u`) | `70,00%` \| `+30,57%` | `60,00%` \| `+18,25%` |
+| **Pasca-Gol 2:** `bounce_with_scorer_after_10m` *(Fade Scorer)* | `GOAL_2_PLUS_15` | `34 (31)` \| `62,90%` \| `68,42%` \| `+25,08%` (`+8,53u`) | `64,29%` \| `+28,18%` | **`60,00%` \| `+18,59%`** |
+| **Kartu Merah:** First-Detected Man Advantage *(All)* | Pertama terdeteksi | `144 (133)` \| `53,38%` \| `57,26%` \| `+6,91%` (`+9,95u`) | `55,95%` \| `+11,95%` | `48,98%` \| `-1,49%` |
+| **Kartu Merah:** **`first_detected_adv_trailing`** *(Unggul Pemain saat Tertinggal!)* | Pertama terdeteksi | **`33 (29)` \| `65,52%` \| `70,37%` \| `+27,30%` (`+9,01u`)** | **`66,67%` \| `+25,80%`** | **`63,64%` (`73,68%` Sub) \| `+29,61%`** |
+| **`live_stats`:** **`dominant_trailing_all`** *(Kontradiksi Skor)* | `GOAL_1_PLUS_10` | `163 (152)` \| `52,63%` \| `57,76%` \| **`+7,15%`** (`+11,65u`) | `50,96%` \| `+4,38%` | **`56,25%` \| `+13,23%`** |
+| **`live_stats`:** **`unlucky_fav_dominant_trailing`** | `GOAL_1_PLUS_10` | **`94 (92)` \| `55,98%` \| `61,68%` \| `+12,96%` (`+12,18u`)** | `54,31%` \| `+10,08%` | **`58,82%` \| `+18,05%`** |
+| **`live_stats` (`xG` Top-League):** **`xg_diff >= 0,50`** *(Follow)* | `GOAL_1_PLUS_10` | **`84 (81)` \| `55,56%` \| `59,60%` \| `+12,09%` (`+10,16u`)** | `50,96%` \| `+2,84%` | **`63,79%` \| `+28,74%`** |
+| **`live_stats` Paradoks:** **`FADE |sdi| >= 0,50`** *(Overreaksi Raw Stats!)* | `LIVE_HT` | **`193 (182)` \| `51,37%` \| `58,26%` \| `+8,38%` (`+16,18u`)** | **`50,81%` \| `+7,74%`** | **`52,59%` \| `+9,68%`** |
+| **`live_stats` Paradoks:** `FADE |sot_diff| >= 3` | `LIVE_M20` | `58 (56)` \| `51,79%` \| `56,86%` \| `+5,93%` (`+3,44u`) | `51,52%` \| `+4,45%` | **`52,17%` \| `+8,20%`** |
+| **Tempo `O/U`:** `ou_rem <= 1,25` × `Follow Trailing` | `GOAL_1_INSTANT` | `51 (42)` \| `53,57%` \| `65,22%` \| **`+15,41%`** (`+7,86u`) | `+18,94%` | **`+8,35%`** |
+| **Tempo `O/U`:** `ou_rem in (1,25, 2,25)` × `Follow Trailing` | `GOAL_1_INSTANT` | **`736 (683)` \| `52,42%` \| `57,05%` \| `+6,74%` (`+49,60u`)** | `+7,50%` | **`+5,49%`** |
+| **Tempo `O/U`:** `ou_rem >= 2,25` *(Tempo tinggi)* × `Follow Trailing` | `GOAL_1_INSTANT` | `839 (796)` \| `49,69%` \| `52,98%` \| `+0,23%` (`+1,92u`) | `-1,28%` | `+3,17%` |
+| **Pre-Match Carryover:** `pm_vig_compressed` (`Δm < -0,50`) | `LIVE_M1` | `87 (81)` \| `56,17%` \| `57,96%` \| `+9,26%` (`+8,05u`) | `53,91%` \| `+5,97%` | **`64,71%` \| `+21,02%`** |
+| **Pre-Match Carryover:** `pm_alert_any_valid` *(4 Aturan Alert)* | `LIVE_M1` | `129 (116)` \| `67,67%` \| `71,04%` \| `+30,73%` (`+39,64u`) | `75,34%` \| `+42,51%` | **`54,65%` \| `+10,16%`** |
+| **Pre-Match Carryover:** **`pm_alert_any_valid__trailing_dip` ("Buy the Dip")** | **`GOAL_1_INSTANT`** | **`39 (37)` \| `78,38%` \| `80,56%` \| `+47,35%` (`+18,47u`)** | **`78,57%` \| `+50,74%`** | **`78,12%` (`80,65%` Sub) \| `+43,40%`** |
+| *Pembanding:* `pm_alert_any_valid__leading` *(Tim Alert unggul 1-0)* | `GOAL_1_INSTANT` | `59 (51)` \| `49,02%` \| `52,63%` \| `-0,48%` (`-0,28u`) | `+1,48%` | `-4,61%` |
+
+> **Tiga Temuan Inti Pilar L3:**
+> 1. **Paradoks `tabloStats` vs `xG`:** Di `LIVE_HT` (`N=193`), tim dengan dominasi statistik mentah ekstrem (`|sdi| >= 0,50`, gabungan shots/corners/dangerous attacks) justru **overpriced** (Follow merugi `-16,85%`, **Fade menang `+8,38%` ALL / `+9,68%` OOS**). Sebaliknya, pada subset liga papan atas yang melaporkan kualitas peluang sejati (**`xG`**), `xg_diff >= 0,50` di `GOAL_1_PLUS_10` justru menang **`+12,09%` ALL / `+28,74%` OOS** — dan kontradiksi skor **`Unlucky Fav Dominant Trailing`** di `GOAL_1_PLUS_10` mencetak **`+12,96%` ALL / `+18,05%` OOS**!
+> 2. **Kartu Merah Situasional:** Mengikuti tim unggul jumlah pemain secara umum turun ke `-1,49%` di Holdout OOS karena pasar cepat menaikkan garis; **namun khusus saat tim yang unggul pemain sedang TERTINGGAL skor (`first_detected_adv_trailing`)**, pasar belum cukup menghargai peluang *comeback*, mencetak **`65,52% EffWR / +27,30% ROI` ALL (`66,67%` DISC / `63,64%` OOS)**!
+> 3. **"Buy the Dip" Pre-Match Alert (`LIVE_S06`):** Menunggu tim sinyal Alert Pre-Match kebobolan dulu `0-1` di `GOAL_1_INSTANT` lalu membeli harga diskon +1 gol menghasilkan **`78,38% EffWR` (`80,56% SubbetWR`) / `+47,35% ROI`** dengan stabilitas nyaris sempurna antara `Discovery` (`78,57%`) dan `Holdout OOS` (`78,12%`)!
+
+---
+
+### 11.5 Pilar L4 — Model Probabilistik Live Terkalibrasi (Dilatih HANYA di `Discovery` `1.428` -> Diuji Murni di `Holdout OOS` `777`)
+
+#### A. Formulasi Regresi Logistik L2-Regularized Berjangkar Logit Pasar (*Market-Anchored Residual Logit*)
+Untuk menguji apakah gabungan fitur Live benar-benar mengalahkan efisiensi harga pasar secara *out-of-sample*, kita memodelkan probabilitas Home menutup garis Asian Handicap Live menggunakan dekomposisi *sub-bet* eksak (`win`: $w_i=1, y_i=1$; `half_win`: $w_i=0.5, y_i=1$; `push`: $w_i=0$; `half_lose`: $w_i=0.5, y_i=0$; `lose`: $w_i=1, y_i=0$) dengan offset logit no-vig pasar $z_{0,i} = \ln\frac{p_{0,i}}{1-p_{0,i}}$:
+$$\hat{p}_i = \sigma\!\Big(z_{0,i} + \beta_0 + \mathbf{x}_i^{\top}\boldsymbol{\beta}\Big), \qquad \min_{\beta_0, \boldsymbol{\beta}} \; -\sum_{i \in \mathcal{D}_{\text{disc}}} w_i\Big[y_i\ln \hat{p}_i + (1-y_i)\ln(1-\hat{p}_i)\Big] + \frac{\lambda}{2}\|\boldsymbol{\beta}\|_2^2$$
+Standardisasi $z$-score (19 fitur bebas-*lookahead* termasuk *ablation* **18 fitur Pure-Live tanpa `prematch_alert_home_sign`** untuk mengisolasi kontribusi fitur Live murni!), imputasi median `ou_expected_rem_goals`, dan pemilihan hiperparameter $\lambda^* \in \{10, 30, 100, 300, 1000, 3000, 10000\}$ melalui **5-fold chronological block CV berbasis `const_id`** dilakukan **100% di dalam `discovery`**, lalu dibekukan dan diuji sekali jalan pada **`holdout_oos`** (total $7.111$ observasi lintas 6 checkpoint: `LIVE_M20`, `LIVE_HT`, `LIVE_M50`, `GOAL_1_INSTANT`, `GOAL_1_PLUS_10`, `GOAL_1_PLUS_15`), diselesaikan secara eksak via Newton-Raphson IRLS ($\|\Delta\|_\infty < 10^{-8}$).
+
+#### Tabel 11.5.A — Evaluasi Kalibrasi Murni `Holdout OOS` (`777` Laga Masa Depan) vs Baseline Pasar No-Vig
+
+| Model Probabilistik Live | $\lambda^*_{\text{CV5}}$ | `BrierDec` OOS *(vs Pasar)* | **`ΔBrier` OOS** | `LogLoss` OOS *(vs Pasar)* | **`ΔLogLoss` OOS** | `ECE` OOS | `ΔLogLoss` Clean *(Excl. Anom)* | 4 Koefisien Terbesar ($\hat{\beta}_j$) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`POOLED_ANCHORED_19F`** *(19 Fitur)* | `300` | **`0,24704`** (`0,24886`) | **`-0,00182`** | **`0,68718`** (`0,69081`) | **`-0,00363`** | `0,0210` | **`-0,00364`** | `pm_alert (+0,154)`, `disloc (+0,095)`, `tot_shots (-0,086)`, `man_adv (+0,082)` |
+| **`POOLED_PURE_LIVE_18F`** *(Tanpa PM Alert!)* | `3000` | **`0,24838`** (`0,24886`) | **`-0,00048`** | **`0,68983`** (`0,69081`) | **`-0,00098`** | **`0,0094`** | **`-0,00097`** | `disloc (+0,023)`, `tot_shots (-0,021)`, `man_adv (+0,017)`, `corners (-0,017)` |
+| `POOLED_FREE_19F` *(Logit Bebas)* | `300` | `0,24729` (`0,24886`) | `-0,00156` | `0,68774` (`0,69081`) | `-0,00307` | `0,0165` | `-0,00315` | `pm_alert (+0,154)`, `disloc (+0,126)`, `man_adv (+0,092)`, `tot_shots (-0,082)` |
+| **`GOAL_1_INSTANT` (19F)** *(Dedicated)* | `100` | **`0,24668`** (`0,24932`) | **`-0,00263`** | **`0,68647`** (`0,69176`) | **`-0,00529`** | — | — | Mengalahkan pasar telak di OOS |
+| **`GOAL_1_INSTANT_PURE_LIVE` (18F)** | `300` | **`0,24778`** (`0,24932`) | **`-0,00153`** | **`0,68871`** (`0,69176`) | **`-0,00305`** | `0,0213` | — | `tot_shots (-0,057)`, `man_adv (+0,052)`, `corners (-0,050)`, `score_diff (-0,040)` |
+| `LIVE_HT` (19F) / `LIVE_M50` (19F) | `10k` / `300` | `0,24583` / `0,24928` | `-0,00152` / `-0,00035` | `0,68478` / `0,69182` | `-0,00305` / `-0,00059` | — | — | Keduanya tetap mengungguli pasar di OOS |
+| `LIVE_M20` (19F) *(Dedicated)* | `100` | `0,25267` (`0,24972`) | `+0,00296` | `0,69872` (`0,69231`) | `+0,00641` | — | — | Model linier tunggal overfit di M20 (non-linier!) |
+
+> **Verifikasi Tanda Ekonomis Koefisien OOS:** Seluruh koefisien utama pada model **Pure-Live 18F** memiliki tanda yang 100% konsisten dengan Pilar L1–L3: `line_dislocation_home > 0` (**Fade Dislokasi / Mean-Reversion**), `man_advantage_home > 0` (**Follow Keunggulan Kartu Merah**), `score_diff_home < 0` & `is_home_leading < 0` (**Fade Tim Unggul / Follow Tertinggal**), serta **`sot_diff > 0` berlawanan arah dengan `total_shots_diff < 0` dan `corners_diff < 0`** (membuktikan pasar live overreaksi pada volume tembakan melenceng & tendangan sudut, sementara tembakan tepat sasaran memiliki nilai prediktif positif!).
+
+#### Tabel 11.5.B — Kurva Ambang Probabilitas & *Edge-over-Market* Murni di `Holdout OOS` (`777` Laga)
+
+| Model & Ambang Seleksi pada `Holdout OOS` | `p_hat >= 0,55` | **`p_hat >= 0,58`** | **`p_hat >= 0,60`** | **`p_hat >= 0,65`** | `Edge >= +10 pp` |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`POOLED_ANCHORED_19F`** *(Semua Obs OOS)* | `1.005(923)` \| `52,87%` \| **`+5,55%`** (`+55,8u`) | **`444(404)` \| `56,06%` \| `+10,86%`** (`+48,2u`) | `258(234)` \| `55,13%` \| `+9,13%` (`+23,6u`) | **`55(53)` \| `59,43%` \| `+11,09%`** (`+6,1u`) | `164(150)` \| `54,00%` \| **`+11,60%`** (`+19,0u`) |
+| **`POOLED_ANCHORED_19F`** *(**1 Bet / Laga** Unik)* | `533(492)` \| `53,05%` \| **`+3,91%`** (`+20,9u`) | **`266(240)` \| `56,25%` (`62,4%` Sub) \| `+8,45%`** (`+22,5u`) | **`161(146)` \| `56,51%` \| `+8,66%`** (`+13,9u`) | **`36(35)` \| `60,00%` \| `+8,03%`** (`+2,9u`) | — |
+| **`POOLED_PURE_LIVE_18F`** *(**1 Bet / Laga**, Tanpa Alert!)* | `253(224)` \| `54,24%` \| **`+4,26%`** (`+10,8u`) | **`24(24)` \| `66,67%` (`80,0%` Sub) \| `+22,44%`** (`+5,4u`) | **`6(6)` \| `91,67%` \| `+41,77%`** (`+2,5u`) | `1(1)` \| `100%` \| `+4,5%` | — |
+| **`POOLED_FREE_19F`** *(**1 Bet / Laga** Unik)* | **`373(349)` \| `56,02%` \| `+10,88%`** (`+40,6u`) | `162(150)` \| `55,33%` \| **`+8,97%`** (`+14,5u`) | `85(81)` \| `56,17%` \| **`+9,66%`** (`+8,2u`) | `33(32)` \| `54,69%` \| `+3,88%` | `196(185)` \| `54,86%` \| **`+16,09%`** (`+31,5u`) |
+| **`GOAL_1_INSTANT` (19F)** *(Dedicated Unik)* | `309(284)` \| `52,64%` \| **`+3,88%`** (`+12,0u`) | `166(149)` \| `53,36%` \| **`+5,41%`** (`+9,0u`) | **`100(89)` \| `57,87%` (`64,4%` Sub) \| `+13,40%`** (`+13,4u`) | **`17(15)` \| `66,67%` \| `+18,75%`** (`+3,2u`) | — |
+| **`GOAL_1_INSTANT_PURE_LIVE` (18F)** *(Tanpa Alert!)* | `208(189)` \| `53,17%` \| **`+4,26%`** (`+8,9u`) | `78(70)` \| `47,86%` \| `-2,89%` | **`34(31)` \| `62,90%` (`65,0%` Sub) \| `+12,79%`** (`+4,4u`) | `1(1)` \| `0,0%` | — |
+| **Skor Komposit Live** *($|S_H| \ge 1,00$, Pooled)* | — | — | **OOS `83(72)` \| `61,11%` (`71,0%` Sub) \| `+25,08%`** (`+20,8u`) <br> *(DISC `140(130)` \| `52,31%` \| `+6,18%`)* | — | — |
+
+> **Verdict Pilar L4:** Model probabilistik Live yang dilatih murni pada `discovery` **secara nyata mengalahkan probabilitas pasar live 1xBet pada `holdout_oos` (`777` laga masa depan)**, baik dari sisi kalibrasi (`Brier`, `Log-Loss`, `ECE = 0,94%–2,10%`) maupun profitabilitas eksekusi *1-bet-per-match* (`+8,45%` s/d `+10,88%` ROI pada $N = 266\text{–}373$ laga unik, serta `+22,44%` ROI pada `Pure-Live 18F` $p \ge 0,58$). Namun secara kalibrasi probabilistik sejati, **hampir tidak ada observasi yang memiliki probabilitas terkalibrasi $\hat{p} \ge 0,70$ di pasar Asian Handicap Live** (`N = 5` pada 19F, `N = 1` pada 18F), karena garis Asian Handicap secara desain terus bergerak mengikuti keseimbangan 50/50!
+
+---
+
+### 11.6 Pilar L5 — Pencarian Sistematis Pola `EffWR > 80%` (Poin 1), Audit *Shrinkage* (`106.799` Hipotesis), & Daftar Strategi Master Live v1
+
+#### A. Audit Kejujuran *Discovery-First -> Frozen Holdout OOS* (`M = 106.799` Hipotesis Lintas 8 Checkpoint)
+Seluruh kombinasi 0 s/d 3 filter domain sepakbola (total **`106.799` hipotesis**) dipindai **hanya pada `discovery` (`1.428` laga)** lalu dibekukan dan dievaluasi sekaligus pada **`holdout_oos` (`777` laga)**:
+
+| Kohort Seleksi Ketat di `Discovery` | `Hits Disc` (`OOS >= 5 dec`) | Mean `Disc EffWR` (`ROI`) | Mean **`OOS EffWR` (`ROI`)** | **Mean Shrinkage** | Bertahan `>=80%` OOS | Bertahan `>=70%` OOS | Bertahan `>=60%` OOS | **Bertahan `ROI > 0` OOS** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Disc EffWR >= 70%, N_dec >= 15` | `1.132` (`1.013`) | `74,23%` (`+38,60%`) | **`54,62%` (`+5,60%`)** | `-19,61 pp` | `44/1.013` (`4,3%`) | `152` (`15,0%`) | `406` (`40,1%`) | **`593/1.013` (`58,5%`)** |
+| `Disc EffWR >= 75%, N_dec >= 15` | `435` (`380`) | `78,39%` (`+44,36%`) | **`55,06%` (`+5,48%`)** | `-23,33 pp` | `17/380` (`4,5%`) | `64` (`16,8%`) | `156` (`41,1%`) | **`217/380` (`57,1%`)** |
+| **`Disc EffWR >= 80%, N_dec >= 15`** | **`142` (`116`)** | **`82,59%` (`+51,54%`)** | **`56,17%` (`+7,04%`)** | **`-26,42 pp`** | **`5/116` (`4,3%`)** | `18` (`15,5%`) | `51` (`44,0%`) | **`70/116` (`60,3%`)** |
+| `Disc EffWR >= 70%, N_dec >= 20` | `635` (`620`) | `73,57%` (`+37,05%`) | **`55,90%` (`+7,48%`)** | `-17,67 pp` | `18/620` (`2,9%`) | `91` (`14,7%`) | `273` (`44,0%`) | **`400/620` (`64,5%`)** |
+| **`Disc EffWR >= 70%, N_dec >= 30`** | **`166` (`166`)** | **`72,39%` (`+34,85%`)** | **`58,80%` (`+12,69%`)** | **`-13,59 pp`** | `4/166` (`2,4%`) | `22` (`13,3%`) | **`93` (`56,0%`)** | **`121/166` (`72,9%`)** |
+
+> **Jawaban Jujur & Tegas atas Poin 1 (`EffWR > 80%` di Live):**
+> 1. **Fenomena *Winner's Curse* Tetap Nyata pada Target `> 80%`:** Dari `116` aturan yang menembus `>= 80%` di Discovery (`N_dec >= 15`), rata-rata OOS menyusut **`-26,42 pp`** ke `56,17%` dan hanya **`5/116` (`4,3%`)** yang benar-benar bertahan `>= 80%` di Holdout OOS.
+> 2. **NAMUN Berbeda Tajam dengan Pre-Match, Pasar Live Memang Menyimpan Inefisiensi Struktural Sejati:** Rata-rata OOS pada kohort `N_dec >= 30` (`166` aturan) tetap kuat di **`58,80% EffWR` / `+12,69% ROI`** dengan **`72,9%` (`121/166`) aturan tetap menghasilkan ROI positif di masa depan**!
+> 3. **Hanya Dua Keluarga Sniper yang Menembus/Mendekati `>= 80%` di KEDUA Era (`Discovery` & `Holdout OOS`) dengan `N_dec >= 23–31`:**
+>    - **Keluarga "Buy the Dip" Alert Pre-Match di `GOAL_1_INSTANT`:** `LIVE_M06` (`weekend`, `N_dec = 31`: **ALL `82,26%`**, **DISC `82,35%`**, **OOS `82,14%`**, `+53,49%` ROI, `q_FDR = 0,0256`) dan `LIVE_M07` (`tier_5_7`, `N_dec = 23`: **ALL `84,78%`**, **DISC `80,77%`**, **OOS `90,00%`**, `+59,24%` ROI), berakar pada induk struktural `LIVE_S06` (`N_dec = 37`: `78,38% EffWR` / `80,56% SubbetWR`, `DISC 78,57%` / `OOS 78,12%`).
+>    - **Keluarga Double-Overreaction Fade di `LIVE_M20`:** `LIVE_M04` (`|sdi|>=0,45` + `disloc>=0,25` + `non_quarter` + `pre10_skewed`, `N_dec = 31`: **ALL `80,65%`**, **DISC `78,95%`**, **OOS `83,33%`**, `+48,05%` ROI, `q_FDR = 0,0256`), berakar pada induk struktural `LIVE_S05` (`N_dec = 89`: `67,98% EffWR`, `DISC 67,86%` / `OOS 68,18%`).
+>    - **Status Kejujuran Wajib:** Karena `LIVE_M01`–`LIVE_M07` ditemukan lewat pemindaian `106.799` aturan, semuanya **WAJIB berlabel `EXPLORATORY_DATA_MINED`** dan **dilarang masuk produksi sebelum lolos uji stres White's Reality Check / multi-week prospective OOS di Tahap 3 QA**, sementara pondasi operasional utama berada pada **`STRUCTURAL_CANDIDATE`** (`LIVE_S01`–`LIVE_S06`).
+
+#### B. Tabel 11.6.B — Daftar Kandidat Strategi Master Live v1 (`22` Kandidat Terkurasi + `BH-FDR` OOS + Sensitivitas Anomali)
+
+| ID Strategi Master Live v1 | Klasifikasi Jujur | CP | **`ALL` (`N (Dec)` \| `EffWR` [`LCB95`] \| `ROI` \| `DD`)** | **`Discovery` (`Dec` \| `EffWR` \| `ROI`)** | **`Holdout OOS` (`Dec` \| `EffWR` \| `ROI` \| `q_FDR`)** | `WK / ND` (`EffWR`) | `HHI` \| `L2O ROI` | `Clean` (`EffWR`) |
+| :--- | :--- | :---: | :--- | :--- | :--- | :---: | :---: | :---: |
+| **`LIVE_S01`** `g1_inst_trailing_min16` | `STRUCTURAL` | `G1` | `913(846)` \| `54,02%` [`50,7%`] \| `+9,64%` (`+88,0u`) \| `12,1u` | `541` \| `54,44%` \| `+10,60%` | `305` \| `53,28%` \| `+7,97%` \| `0,173` | `54,4 / 53,3` | `0,0045` \| `+8,66%` | `53,81%` |
+| **`LIVE_S02`** `g1_inst_trailing_min16_tier57` | `STRUCTURAL` | `G1` | **`656(612)` \| `56,21%` [`52,3%`] \| `+13,77%` (`+90,3u`) \| `9,9u`** | `380` \| `54,47%` \| `+11,14%` | **`232` \| `59,05%` \| `+17,98%` \| `0,026`** | `57,3 / 53,7` | `0,0053` \| **`+12,49%`** | `55,99%` |
+| **`LIVE_S03`** `g1_inst_trailing_min16_elev67` | `STRUCTURAL` | `G1` | **`266(254)` \| `60,43%` [`54,3%`] \| `+19,71%` (`+52,4u`) \| `8,5u`** | `157` \| `60,51%` \| `+20,65%` | **`97` \| `60,31%` \| `+18,17%` \| `0,039`** | `62,0 / 57,7` | `0,0089` \| **`+17,61%`** | `60,43%` |
+| **`LIVE_S04`** `g1_inst_fav_trailing_min16` | `STRUCTURAL` | `G1` | `273(257)` \| `55,06%` [`49,0%`] \| `+13,13%` (`+35,9u`) \| `13,0u` | `170` \| `52,94%` \| `+9,95%` | `87` \| `59,20%` \| `+19,09%` \| `0,073` | `53,0 / 59,1` | `0,0072` \| `+11,34%` | `54,71%` |
+| **`LIVE_S05`** `m20_fade_fav_disloc030_skewed` | `STRUCTURAL` | `M20` | **`91(89)` \| `67,98%` [`57,7%`] \| `+28,74%` (`+26,2u`) \| `2,8u`** | **`56` \| `67,86%` \| `+29,36%`** | **`33` \| `68,18%` \| `+27,67%` \| `0,037`** | `62,8 / 75,0` | `0,0144` \| **`+24,48%`** | `67,98%` |
+| **`LIVE_S06`** `g1_inst_pm_alert_trailing_dip` | `STRUCTURAL` | `G1` | **`39(37)` \| `78,38%` [`62,8%`] \| `+47,35%` (`+18,5u`) \| `2,0u`** | **`21` \| `78,57%` \| `+50,74%`** | **`16` \| `78,12%` \| `+43,40%` \| `0,027`** | `82,3 / 58,3` | `0,0283` \| **`+43,35%`** | `78,38%` |
+| **`LIVE_S07`** `g1_p10_unlucky_fav_dom_trailing` | `STRUCTURAL` | `G1+10` | `94(92)` \| `55,98%` [`45,8%`] \| `+12,96%` (`+12,2u`) \| `2,8u` | `58` \| `54,31%` \| `+10,08%` | `34` \| `58,82%` \| `+18,05%` \| `0,185` | `53,2 / 61,7` | `0,0143` \| `+9,55%` | `55,49%` |
+| **`LIVE_S08`** `red_card_first_adv_trailing` | `STRUCTURAL` | `RED` | `33(29)` \| `65,52%` [`47,4%`] \| `+27,30%` (`+9,0u`) \| `1,6u` | `18` \| `66,67%` \| `+25,80%` | `11` \| `63,64%` \| `+29,61%` \| `0,201` | `72,2 / 54,6` | `0,0376` \| `+20,21%` | `65,52%` |
+| **`LIVE_S09`** `ht_fade_extreme_sdi050` | `STRUCTURAL` | `HT` | `193(182)` \| `51,37%` [`44,2%`] \| `+8,38%` (`+16,2u`) \| `8,0u` | `124` \| `50,81%` \| `+7,74%` | `58` \| `52,59%` \| `+9,68%` \| `0,363` | `52,4 / 49,1` | `0,0118` \| `+5,74%` | `51,37%` |
+| **`LIVE_S10`** `m50_fav_drawing_goals` | `STRUCTURAL` | `M50` | `179(163)` \| `51,23%` [`43,6%`] \| `+7,82%` (`+14,0u`) \| `12,9u` | `105` \| `47,62%` \| `+3,01%` | `58` \| `57,76%` \| `+16,46%` \| `0,173` | `55,0 / 45,2` | `0,0085` \| `+5,71%` | `51,54%` |
+| `LIVE_E01` `m1_m20_fade_giving_drop` | `EXPLORATORY_GRID` | `M20` | `148(143)` \| `52,80%` [`44,7%`] \| `+14,00%` (`+20,7u`) \| `5,1u` | `94` \| `54,79%` \| `+18,36%` | `49` \| `48,98%` \| `+5,71%` \| `0,557` | `53,3 / 51,9` | `0,0093` \| `+9,46%` | `52,80%` |
+| `LIVE_E02` `g2_p10_follow_rom_giving_drop` | `EXPLORATORY_GRID` | `G2+10` | `61(61)` \| `63,93%` [`51,4%`] \| `+25,28%` (`+15,4u`) \| `3,0u` | `44` \| `64,77%` \| `+24,96%` | `17` \| `61,76%` \| `+26,09%` \| `0,192` | `69,7 / 54,4` | `0,0175` \| `+20,97%` | `63,93%` |
+| `LIVE_E03` `g1_p10_follow_rec_011_013` | `EXPLORATORY_GRID` | `G1+10` | `57(52)` \| `69,23%` [`55,7%`] \| `+25,57%` (`+14,6u`) \| `2,6u` | `28` \| `62,50%` \| `+15,96%` | **`24` \| `77,08%` \| `+37,01%` \| `0,026`** | `68,3 / 72,7` | `0,0219` \| `+22,21%` | `69,23%` |
+| `LIVE_E04` `ht_m50_follow_rom_rec_012_015` | `EXPLORATORY_GRID` | `M50` | `37(36)` \| `66,67%` [`50,3%`] \| `+27,69%` (`+10,3u`) \| `1,5u` | `21` \| `69,05%` \| `+30,63%` | `15` \| `63,33%` \| `+23,39%` \| `0,185` | `71,0 / 40,0` | `0,0285` \| `+24,21%` | `66,67%` |
+| `LIVE_E05` `m10_m20_fade_giving_gt013` | `EXPLORATORY_GRID` | `M20` | `32(31)` \| `61,29%` [`43,8%`] \| `+39,28%` (`+12,6u`) \| `2,0u` | `21` \| `57,14%` \| `+27,55%` | `10` \| `70,00%` \| `+61,67%` \| `0,162` | `67,7 / 53,6` | `0,0352` \| `+29,09%` | `61,29%` |
+| **`LIVE_M01`** `g1_inst_trail_min16_elev67_nonq` | `DATA_MINED` | `G1` | **`132(120)` \| `71,67%` [`63,0%`] \| `+31,91%` (`+42,1u`) \| `4,0u`** | **`74` \| `71,62%` \| `+30,94%`** | **`46` \| `71,74%` \| `+33,49%` \| `0,026`** | `71,6 / 71,7` | `0,0108` \| **`+29,51%`** | `71,67%` |
+| **`LIVE_M02`** `g1_inst_fade_dis030_min16_tr_t57` | `DATA_MINED` | `G1` | **`57(56)` \| `75,00%` [`62,3%`] \| `+42,56%` (`+24,3u`) \| `2,1u`** | **`39` \| `73,08%` \| `+37,91%`** | **`17` \| `79,41%` \| `+53,48%` \| `0,026`** | `76,6 / 72,9` | `0,0225` \| **`+38,71%`** | `75,00%` |
+| **`LIVE_M03`** `m20_fade_dis030_dog_skew_t57` | `DATA_MINED` | `M20` | **`65(63)` \| `73,02%` [`61,0%`] \| `+37,17%` (`+24,2u`) \| `2,0u`** | **`36` \| `73,61%` \| `+38,82%`** | **`27` \| `72,22%` \| `+34,84%` \| `0,026`** | `68,4 / 80,0` | `0,0192` \| **`+33,59%`** | `73,02%` |
+| **`LIVE_M04`** `m20_fade_sdi045_dis025_nonq_skew` | `DATA_MINED` | `M20` | **`32(31)` \| `80,65%` [`63,7%`] \| `+48,05%` (`+15,4u`) \| `2,0u`** | **`19` \| `78,95%` \| `+46,71%`** | **`12` \| `83,33%` \| `+50,27%` \| `0,026`** | `78,6 / 82,4` | `0,0332` \| **`+42,71%`** | `80,65%` |
+| **`LIVE_M05`** `m20_dog_dis025_sdi035_nonq` | `DATA_MINED` | `M20` | **`38(37)` \| `78,38%` [`62,8%`] \| `+44,59%` (`+16,9u`) \| `2,1u`** | **`22` \| `77,27%` \| `+43,27%`** | **`15` \| `80,00%` \| `+46,60%` \| `0,026`** | `73,7 / 83,3` | `0,0277` \| **`+39,87%`** | `78,38%` |
+| **`LIVE_M06`** `g1_inst_pm_alert_trailing_wk` | `DATA_MINED` | `G1` | **`33(31)` \| `82,26%` [`65,5%`] \| `+53,49%` (`+17,7u`) \| `2,0u`** | **`17` \| `82,35%` \| `+56,41%`** | **`14` \| `82,14%` \| `+50,38%` \| `0,026`** | `82,3 / —` | `0,0340` \| **`+49,30%`** | `82,26%` |
+| **`LIVE_M07`** `g1_inst_pm_alert_trailing_tier57` | `DATA_MINED` | `G1` | **`24(23)` \| `84,78%` [`65,3%`] \| `+59,24%` (`+14,2u`) \| `1,0u`** | **`13` \| `80,77%` \| `+56,72%`** | **`10` \| `90,00%` \| `+62,22%` \| `0,026`** | `94,4 / 50,0` | `0,0451` \| **`+54,18%`** | `84,78%` |
+
+*(Seluruh 22 strategi memiliki konsentrasi liga sangat terdiversifikasi: `HHI` `0,0045` s/d `0,0451` — jauh di bawah ambang bahaya `0,10`, dan `Leave-Top-2-Out ROI` tetap tinggi di seluruh baris; `12/22` strategi lulus **`BH-FDR q < 0,05` secara murni di `Holdout OOS`**!)*
+
+#### C. Tabel 11.6.C — 4 Anti-Sinyal Live Terkonfirmasi (*Mandatory Avoidance Guardrails*)
+
+| ID Anti-Sinyal Live | Deskripsi Larangan | **`Overall` (`N (Dec)` \| `EffWR` \| `ROI`)** | **`Discovery`** | **`Holdout OOS`** |
+| :--- | :--- | :--- | :--- | :--- |
+| **`ANTI_L1`** `g1_inst_follow_leading_min16` | **JANGAN** kejar tim pencetak gol pertama di `GOAL_1_INSTANT` menit `>= 16` | `913(846)` \| `37,83%` \| **`-19,08%`** (`-174,19u`) | `37,25%` \| `-19,88%` | `38,85%` \| **`-17,69%`** |
+| **`ANTI_L2`** `m1_m20_follow_giving_drop` | **JANGAN** ikuti `giving_drop` Favorit `M1->M20` saat skor `0-0` | `148(143)` \| `39,86%` \| **`-19,79%`** (`-29,29u`) | `39,36%` \| `-21,95%` | `40,82%` \| **`-15,68%`** |
+| **`ANTI_L3`** `ht_follow_extreme_sdi050` | **JANGAN** kejar tim ber-`|stats_dominance_index| >= 0,50` di `LIVE_HT` | `193(182)` \| `36,81%` \| **`-16,85%`** (`-32,53u`) | `37,10%` \| `-16,27%` | `36,21%` \| **`-18,03%`** |
+| **`ANTI_L4`** `g1_inst_follow_fav_leading_late` | **JANGAN** kejar Favorit yang baru unggul `1-0` menit `>= 31` di `GOAL_1_INSTANT` | `249(232)` \| `32,97%` \| **`-27,03%`** (`-67,29u`) | `31,52%` \| `-29,71%` | `35,11%` \| **`-23,16%`** |
+
+---
+
+### 11.7 Mandat Uji Stres Wajib bagi Tahap 3 (`backtester-qa`)
+
+Tahap 3 (`backtester-qa`) wajib menjalankan verifikasi 100% offline dari `pipeline_state/dataset_live_full.json` dan `pipeline_state/quant_live_results.json` pada **7 gerbang uji stres** berikut sebelum Tahap 4 (`python-programmer`) membangun modul Live di `src/`:
+
+1. **Verifikasi Paritas Formula A & Replikasi Independen:** Replikasi ulang angka seluruh 22 strategi Master Live v1, 4 Anti-Sinyal, dan Model L4 langsung dari `dataset_live_full.json` (`0` query Supabase) untuk memastikan toleransi deviasi `<= 0,01 pp` dan `0` pelanggaran `settle_asian_handicap_outcome` Formula A.
+2. **Uji Stres *Multiple Testing* (White's Reality Check / Block Bootstrap / Permutation Test):** Khusus untuk 7 kandidat `EXPLORATORY_DATA_MINED` (`LIVE_M01`–`LIVE_M07`, hasil pencarian `106.799` hipotesis) serta 10 `STRUCTURAL_CANDIDATE` (`LIVE_S01`–`LIVE_S10`), hitung 95% Block Bootstrap CI (by tanggal WIB) dan uji permutasi pada `Holdout OOS` guna menentukan kandidat mana yang layak naik status ke `STRUCTURAL_CANDIDATE_OOS_CONFIRMED` dan mana yang wajib tetap terkunci `EXPLORATORY`.
+3. **Audit Eksekusi & *Latency / Slippage Sensitivity* pada `GOAL_1_INSTANT`:** Karena keunggulan `GOAL_1_INSTANT` menghilang di `GOAL_1_PLUS_10`, uji sensitivitas *slippage* odds (`-0,03`, `-0,05`, `-0,10`) dan pengurangan garis `-0,25` bola pada `LIVE_S02`, `LIVE_S03`, `LIVE_S06`, `LIVE_M01`, `LIVE_M02`, `LIVE_M06` guna memastikan profitabilitas bertahan terhadap jeda eksekusi 15–45 detik pasca-gol!
+4. **Audit Stabilitas Harian (10 Tanggal WIB) & Konsentrasi Liga / `ft_provider` / `market_source`:** Pastikan tidak ada strategi Master Live v1 yang hanya untung di 1–2 hari kalender, 1–2 liga (`HHI < 0,10`), atau hanya pada satu `ft_provider` / `market_source` tertentu (kecuali `LIVE_M01`/`LIVE_M04` yang eksplisit memakai `non_quarter_line`).
+5. **Audit *Overlap*, Konflik Arah, & Portofolio Gabungan Live:** Evaluasi irisan antar kandidat terpilih (`LIVE_S02`/`S03`, `LIVE_S05`, `LIVE_S06`, `LIVE_S07`, `LIVE_S08`, `LIVE_M01`–`M07`) pada level pertandingan agar aturan deduplikasi searah (*Confluence*) dan supresi konflik berlawanan (*Opposite-Side Conflict*) identik dengan disiplin Pre-Match §10.4.
+6. **Audit *Edge Cases* & Ketahanan Data Kotor:** Uji ketahanan terhadap `40` `GOAL_1_INSTANT` `is_score_synced_with_goal_tag = False`, `15` laga `has_live_score_reversal_anomaly = True`, missing `tabloStats` (`1,15%`), missing `overUnder` (`0,07%`), missing `LIVE_HT` (`69,3%`), serta `events_count < 200` (`84` laga).
+7. **Audit Anti-Leakage Model Probabilistik Pilar L4:** Verifikasi bahwa standardizer, imputasi median `ou_rem`, pemilihan $\lambda^*$ CV-5, dan bobot $\hat{\boldsymbol{\beta}}$ pada `POOLED_ANCHORED_19F` dan `POOLED_PURE_LIVE_18F` bebas kebocoran masa depan (`kickoff_ts < 2026-11-29T08:00 WIB`), termasuk pengecekan bahwa fitur `live_segments` di tiap checkpoint hanya memakai segmen dengan `to_tag` yang sudah terjadi pada/sebelum checkpoint tersebut.
