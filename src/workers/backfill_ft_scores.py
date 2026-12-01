@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from src.config import AppConfig
 from src.db.repository import DatabaseRepository, build_repository
+from src.rules.prematch_alert_rules import settle_pending_rule_evaluations_for_match
 from src.workers.ft_settlement_worker import (
     MultiSourceFTResolver,
     _parse_kickoff_utc,
@@ -108,6 +109,7 @@ def run_ft_backfill(
     score_changed_count = 0
     score_unchanged_count = 0
     extra_time_trimmed_count = 0
+    rule_evaluations_settled_count = 0
     unresolved_matches: List[Dict[str, Any]] = []
     sample_changes: List[Dict[str, Any]] = []
 
@@ -170,6 +172,7 @@ def run_ft_backfill(
             resolved_at=current_time,
             is_backfill=True,
         )
+        updated_state.pop("rule_settlement_deferred", None)
 
         if not dry_run:
             repository.update_final_score(
@@ -179,6 +182,23 @@ def run_ft_backfill(
                 score_source="external_api",
                 tracking_state=updated_state,
             )
+            try:
+                rule_evaluations_settled_count += settle_pending_rule_evaluations_for_match(
+                    repository=repository,
+                    const_id=const_id,
+                    final_score_home=new_h,
+                    final_score_away=new_a,
+                    score_source="external_api",
+                    tracking_state=updated_state,
+                    ft_provider=resolution.ft_provider,
+                    settled_at=current_time,
+                )
+            except Exception as rule_exc:
+                logger.warning(
+                    "Backfill silent rule settlement error for const_id=%d: %s",
+                    const_id,
+                    rule_exc,
+                )
 
         provider_counts[resolution.ft_provider] += 1
         method_counts[resolution.match_method] += 1
@@ -233,6 +253,7 @@ def run_ft_backfill(
             if upgraded_count
             else 0.0,
             "extra_time_trimmed_to_90m_count": extra_time_trimmed_count,
+            "rule_evaluations_settled_count": rule_evaluations_settled_count,
             "by_provider": dict(provider_counts),
             "by_match_method": dict(method_counts),
         },

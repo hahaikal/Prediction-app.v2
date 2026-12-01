@@ -210,6 +210,25 @@ class DatabaseRepository(Protocol):
     def insert_rule_evaluation(self, evaluation: Dict[str, Any]) -> None:
         ...
 
+    def insert_rule_evaluations(self, evaluations: Sequence[Dict[str, Any]]) -> int:
+        ...
+
+    def list_rule_evaluations(
+        self,
+        const_ids: Optional[Sequence[int]] = None,
+        outcome: Optional[str] = None,
+        page_size: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        ...
+
+    def update_rule_evaluation_outcome(
+        self,
+        evaluation_id: int,
+        outcome: str,
+        analysis_factors: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        ...
+
 
 class InMemoryRepository:
     """In-memory repository implementation for testing and dry-run execution."""
@@ -361,10 +380,51 @@ class InMemoryRepository:
         record["updated_at"] = datetime.now(timezone.utc).isoformat()
 
     def insert_rule_evaluation(self, evaluation: Dict[str, Any]) -> None:
-        entry = dict(evaluation)
+        entry = copy.deepcopy(dict(evaluation))
         entry.setdefault("id", len(self.rule_evaluations) + 1)
+        entry.setdefault("outcome", "pending")
         entry.setdefault("evaluated_at", datetime.now(timezone.utc).isoformat())
         self.rule_evaluations.append(entry)
+
+    def insert_rule_evaluations(self, evaluations: Sequence[Dict[str, Any]]) -> int:
+        if not evaluations:
+            return 0
+        for ev in evaluations:
+            self.insert_rule_evaluation(dict(ev))
+        return len(evaluations)
+
+    def list_rule_evaluations(
+        self,
+        const_ids: Optional[Sequence[int]] = None,
+        outcome: Optional[str] = None,
+        page_size: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        _ = page_size
+        if const_ids is not None and len(const_ids) == 0:
+            return []
+        id_set = {int(cid) for cid in const_ids} if const_ids is not None else None
+        out: List[Dict[str, Any]] = []
+        for row in self.rule_evaluations:
+            if id_set is not None and int(row.get("const_id", -1)) not in id_set:
+                continue
+            if outcome is not None and str(row.get("outcome") or "") != outcome:
+                continue
+            out.append(copy.deepcopy(row))
+        return out
+
+    def update_rule_evaluation_outcome(
+        self,
+        evaluation_id: int,
+        outcome: str,
+        analysis_factors: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        target_id = int(evaluation_id)
+        for row in self.rule_evaluations:
+            if int(row.get("id", -1)) == target_id:
+                row["outcome"] = str(outcome)
+                if analysis_factors is not None:
+                    row["analysis_factors"] = copy.deepcopy(analysis_factors)
+                return
 
 
 class SupabaseRepository:
@@ -952,6 +1012,11 @@ class SupabaseRepository:
         )
 
     def insert_rule_evaluation(self, evaluation: Dict[str, Any]) -> None:
+        """
+        Plain INSERT into `public.rule_evaluations` with `Prefer: return=minimal`.
+        NOTE: Never pass `on_conflict="const_id,rule_name"` because `idx_rule_evaluations_const_rule`
+        is a non-unique index in `src/db/schema.sql` (PostgreSQL SQLSTATE `42P10`).
+        """
         if self.client is not None:
             self._exec_minimal_client_op(
                 self.client.table("rule_evaluations").insert, evaluation
@@ -962,6 +1027,113 @@ class SupabaseRepository:
             method="POST",
             table="rule_evaluations",
             payload=evaluation,
+            prefer="return=minimal",
+        )
+
+    def insert_rule_evaluations(self, evaluations: Sequence[Dict[str, Any]]) -> int:
+        """
+        Batch plain INSERT into `public.rule_evaluations` with `Prefer: return=minimal`
+        (`0 byte` response body, zero `ON CONFLICT` to avoid PostgreSQL `42P10`).
+        """
+        rows = [dict(ev) for ev in evaluations]
+        if not rows:
+            return 0
+        if self.client is not None:
+            self._exec_minimal_client_op(
+                self.client.table("rule_evaluations").insert, rows
+            ).execute()
+            return len(rows)
+
+        self._postgrest_request(
+            method="POST",
+            table="rule_evaluations",
+            payload=rows,
+            prefer="return=minimal",
+        )
+        return len(rows)
+
+    def list_rule_evaluations(
+        self,
+        const_ids: Optional[Sequence[int]] = None,
+        outcome: Optional[str] = None,
+        page_size: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        """
+        Fetch `public.rule_evaluations` rows with pagination, optionally filtered by
+        `const_ids` (uses `idx_rule_evaluations_const_rule`) and/or `outcome`.
+        """
+        step = max(1, int(page_size))
+        if const_ids is not None and len(const_ids) == 0:
+            return []
+
+        id_chunks: List[Optional[List[int]]]
+        if const_ids is not None:
+            unique_ids = sorted({int(cid) for cid in const_ids})
+            chunk_len = 150
+            id_chunks = [
+                unique_ids[i : i + chunk_len] for i in range(0, len(unique_ids), chunk_len)
+            ]
+        else:
+            id_chunks = [None]
+
+        results: List[Dict[str, Any]] = []
+        for chunk in id_chunks:
+            if self.client is not None:
+                offset = 0
+                while True:
+                    query = (
+                        self.client.table("rule_evaluations")
+                        .select("*")
+                        .order("id", desc=False)
+                    )
+                    if chunk is not None:
+                        query = query.in_("const_id", chunk)
+                    if outcome is not None:
+                        query = query.eq("outcome", outcome)
+                    resp = query.range(offset, offset + step - 1).execute()
+                    page = list(resp.data or [])
+                    if not page:
+                        break
+                    results.extend(page)
+                    if len(page) < step:
+                        break
+                    offset += step
+            else:
+                params: Dict[str, str] = {"select": "*", "order": "id.asc"}
+                if chunk is not None:
+                    params["const_id"] = f"in.({','.join(str(cid) for cid in chunk)})"
+                if outcome is not None:
+                    params["outcome"] = f"eq.{outcome}"
+                results.extend(
+                    self._postgrest_paginated_get("rule_evaluations", params, page_size=step)
+                )
+        return results
+
+    def update_rule_evaluation_outcome(
+        self,
+        evaluation_id: int,
+        outcome: str,
+        analysis_factors: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """
+        Silently update `outcome` (and optional `analysis_factors` JSONB) on
+        `public.rule_evaluations` by primary key `id` with `Prefer: return=minimal` (`0 byte` egress).
+        """
+        payload: Dict[str, Any] = {"outcome": str(outcome)}
+        if analysis_factors is not None:
+            payload["analysis_factors"] = analysis_factors
+
+        if self.client is not None:
+            self._exec_minimal_client_op(
+                self.client.table("rule_evaluations").update, payload
+            ).eq("id", int(evaluation_id)).execute()
+            return
+
+        self._postgrest_request(
+            method="PATCH",
+            table="rule_evaluations",
+            query_params={"id": f"eq.{int(evaluation_id)}"},
+            payload=payload,
             prefer="return=minimal",
         )
 
@@ -1037,6 +1209,13 @@ class AsyncSupabaseMirror:
                 if hasattr(self.backup_repo, "upsert_table_batch"):
                     self.backup_repo.upsert_table_batch("rule_evaluations", rows, on_conflict="id")
                     return
+            if method_name == "insert_rule_evaluations" and "rule_evaluations" in self._next_ids:
+                rows = self._allocate_explicit_ids(
+                    "rule_evaluations", [dict(r) for r in list(args[0])]
+                )
+                if hasattr(self.backup_repo, "upsert_table_batch"):
+                    self.backup_repo.upsert_table_batch("rule_evaluations", rows, on_conflict="id")
+                    return
 
             target_fn = getattr(self.backup_repo, method_name)
             target_fn(*args, **kwargs)
@@ -1053,6 +1232,14 @@ class AsyncSupabaseMirror:
                         return
                     if method_name == "insert_rule_evaluation":
                         rows = self._allocate_explicit_ids("rule_evaluations", [dict(args[0])])
+                        self.backup_repo.upsert_table_batch(
+                            "rule_evaluations", rows, on_conflict="id"
+                        )
+                        return
+                    if method_name == "insert_rule_evaluations":
+                        rows = self._allocate_explicit_ids(
+                            "rule_evaluations", [dict(r) for r in list(args[0])]
+                        )
                         self.backup_repo.upsert_table_batch(
                             "rule_evaluations", rows, on_conflict="id"
                         )
@@ -1392,6 +1579,47 @@ class CachedDatabaseRepository:
         if self.backup_mirror is not None:
             self.backup_mirror.enqueue("insert_rule_evaluation", evaluation)
 
+    def insert_rule_evaluations(self, evaluations: Sequence[Dict[str, Any]]) -> int:
+        rows = [dict(ev) for ev in evaluations]
+        if not rows:
+            return 0
+        inserted = self.primary.insert_rule_evaluations(rows)
+        if self.backup_mirror is not None:
+            self.backup_mirror.enqueue("insert_rule_evaluations", rows)
+        return inserted
+
+    def list_rule_evaluations(
+        self,
+        const_ids: Optional[Sequence[int]] = None,
+        outcome: Optional[str] = None,
+        page_size: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        """Delegate `rule_evaluations` queries directly to Primary."""
+        return self.primary.list_rule_evaluations(
+            const_ids=const_ids,
+            outcome=outcome,
+            page_size=page_size,
+        )
+
+    def update_rule_evaluation_outcome(
+        self,
+        evaluation_id: int,
+        outcome: str,
+        analysis_factors: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self.primary.update_rule_evaluation_outcome(
+            evaluation_id=evaluation_id,
+            outcome=outcome,
+            analysis_factors=analysis_factors,
+        )
+        if self.backup_mirror is not None:
+            self.backup_mirror.enqueue(
+                "update_rule_evaluation_outcome",
+                evaluation_id=evaluation_id,
+                outcome=outcome,
+                analysis_factors=analysis_factors,
+            )
+
     def list_finished_matches(
         self,
         score_source: Optional[str] = None,
@@ -1430,6 +1658,10 @@ class CachedDatabaseRepository:
         """Cleanly flush and stop any background mirror worker."""
         if self.backup_mirror is not None:
             self.backup_mirror.close(timeout=timeout)
+
+
+# Backward-compatible alias
+CachedSupabaseRepository = CachedDatabaseRepository
 
 
 def _probe_and_build_backup_mirror(config: AppConfig) -> Optional[AsyncSupabaseMirror]:

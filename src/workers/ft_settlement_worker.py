@@ -36,6 +36,7 @@ from src.db.repository import (
     compute_dataset_completeness_metadata,
 )
 from src.engine.state_machine import MatchTrackingState
+from src.rules.prematch_alert_rules import settle_pending_rule_evaluations_for_match
 
 try:
     from rapidfuzz import fuzz as _rapidfuzz
@@ -1275,6 +1276,13 @@ class FTSettlementWorker:
                 is_backfill=False,
             )
 
+            if source == "1xbet_fallback" and updated_state.get("prematch_alert_rules"):
+                updated_state["rule_settlement_deferred"] = (
+                    "awaiting_verified_external_api_ft"
+                )
+            elif source == "external_api":
+                updated_state.pop("rule_settlement_deferred", None)
+
             self.repository.update_final_score(
                 const_id=const_id,
                 final_score_home=final_h,
@@ -1282,6 +1290,27 @@ class FTSettlementWorker:
                 score_source=source,
                 tracking_state=updated_state,
             )
+
+            # Silent rule_evaluations settlement ONLY for verified external_api FT scores (0 Telegram alerts!)
+            if source == "external_api":
+                try:
+                    settle_pending_rule_evaluations_for_match(
+                        repository=self.repository,
+                        const_id=const_id,
+                        final_score_home=final_h,
+                        final_score_away=final_a,
+                        score_source=source,
+                        tracking_state=updated_state,
+                        ft_provider=provider_label,
+                        settled_at=current_time,
+                    )
+                except Exception as rule_exc:
+                    logger.warning(
+                        "Silent rule settlement error for const_id=%d: %s",
+                        const_id,
+                        rule_exc,
+                    )
+
             settled_count += 1
             logger.info(
                 "Settled FT score for const_id=%d (%s vs %s): %d-%d [source=%s, provider=%s]",

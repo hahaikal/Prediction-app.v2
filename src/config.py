@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 try:
     from dotenv import load_dotenv
@@ -23,6 +26,48 @@ except ImportError:  # Fallback parser when python-dotenv is not installed
             val = val.strip().strip("'").strip('"')
             os.environ.setdefault(key, val)
         return True
+
+
+def _parse_bool_env(raw_value: Optional[str], default: bool = True) -> bool:
+    """Parse boolean environment variable safely with fallback to `default`."""
+    if raw_value is None:
+        return default
+    cleaned = raw_value.strip().lower()
+    if not cleaned:
+        return default
+    if cleaned in ("1", "true", "yes", "y", "on"):
+        return True
+    if cleaned in ("0", "false", "no", "n", "off"):
+        return False
+    logger.warning("Invalid boolean env value %r; falling back to %s", raw_value, default)
+    return default
+
+
+def _parse_optional_int_env(raw_value: Optional[str], var_name: str = "") -> Optional[int]:
+    """Parse optional integer environment variable safely (returns `None` when blank/invalid)."""
+    if raw_value is None:
+        return None
+    cleaned = raw_value.strip()
+    if not cleaned:
+        return None
+    try:
+        return int(cleaned)
+    except ValueError:
+        logger.warning("Invalid integer for %s=%r; ignoring and using None.", var_name or "env", raw_value)
+        return None
+
+
+def _parse_bounded_timeout_env(raw_value: Optional[str], default: float = 8.0) -> float:
+    """Parse Telegram HTTP timeout in seconds, strictly clamped to `[1.0, 8.0]`."""
+    if raw_value is None or not raw_value.strip():
+        return default
+    try:
+        val = float(raw_value.strip())
+    except ValueError:
+        return default
+    if val <= 0.0:
+        return default
+    return min(8.0, max(1.0, val))
 
 
 @dataclass(frozen=True)
@@ -53,6 +98,20 @@ class AppConfig:
     fuzzy_match_threshold: float = 75.0
     min_prematch_lead_minutes: int = 300
     min_events_count: int = 200
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    telegram_thread_id: Optional[int] = None
+    telegram_alerts_enabled: bool = True
+    telegram_timeout_sec: float = 8.0
+
+    @property
+    def is_telegram_ready(self) -> bool:
+        """Return `True` only when alerts are enabled AND both bot token and chat ID are set."""
+        return bool(
+            self.telegram_alerts_enabled
+            and self.telegram_bot_token.strip()
+            and self.telegram_chat_id.strip()
+        )
 
     @classmethod
     def from_env(cls, env_file: Optional[str | Path] = None) -> "AppConfig":
@@ -98,4 +157,15 @@ class AppConfig:
             fuzzy_match_threshold=float(os.getenv("FUZZY_MATCH_THRESHOLD", "75.0")),
             min_prematch_lead_minutes=int(os.getenv("MIN_PREMATCH_LEAD_MINUTES", "300")),
             min_events_count=int(os.getenv("MIN_EVENTS_COUNT", "200")),
+            telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
+            telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
+            telegram_thread_id=_parse_optional_int_env(
+                os.getenv("TELEGRAM_THREAD_ID"), var_name="TELEGRAM_THREAD_ID"
+            ),
+            telegram_alerts_enabled=_parse_bool_env(
+                os.getenv("TELEGRAM_ALERTS_ENABLED"), default=True
+            ),
+            telegram_timeout_sec=_parse_bounded_timeout_env(
+                os.getenv("TELEGRAM_TIMEOUT_SEC"), default=8.0
+            ),
         )
