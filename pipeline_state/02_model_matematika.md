@@ -2070,3 +2070,327 @@ Pencarian sistematis mengevaluasi seluruh kombinasi wajar secara domain hingga 3
    - **Eksplorasi Poin 3 + Poin 4 (Uji Multiple-Testing / Benjamini-Hochberg / Leave-One-Day-Out):** `V3_OVR_E1` (`(0.08, 0.10]`, `66.67% / +20.46%`, v2 `67.2%` & v3 `65.6%`), `V3_OVR_E4` (`Seg1 rec [0.12, 0.18]`, `64.89% / +15.98%`, v2 `68.8%` & v3 `60.9%`), `V3_OVR_E5` (`Seg2 rec rise_gt_drop dd>0.15`, `75.00% / +26.32%`, v2 `70.8%` & v3 `83.3%`), `V3_OVR_E6` (`Seg1 Away dr(0.12,0.18]`, `77.94% / +34.73%`), `V3_WK_E1` (`WK Seg1 rec [0.12, 0.18]`, `73.33%`), dan `V3_WK_E3` (`WK giving pre10m_skew active_late (0.06, 0.10]`, `71.79%`).
 4. **Audit Kejujuran Target `80%`:** Pastikan seluruh kandidat Tier B (`13` aturan `>= 80%`) dan Tier C (`256` aturan `>= 80%`) diuji ketat terhadap *data-snooping bias* (White's Reality Check / permutasi acak label hasil) dan tetap membawa `overfit_risk_warning = True` serta `low_sample_warning = True`.
 
+
+---
+
+## 10. Model Matematika Deterministik, Evaluasi *True Forward OOS* (`v4_forward_oos`), Forensik Whipsaw, & Aljabar Portofolio Mesin Alert Pre-Match Telegram (`PRE_10M`) (`quant-modeler`)
+
+Bagian ini memformalkan persamaan matematika deterministik, predikat boolean berpresisi floating-point IEEE-754 ($\varepsilon = 10^{-9}$), evaluasi kuantitatif *multi-era* (termasuk batch **True Forward Out-of-Sample `v4_forward_oos`**, $N = 534$ laga baru), analisis forensik mendalam atas penurunan jangka pendek `Rule #2 (V3_WK_E1)` pada `v4_forward_oos`, pembuktian aljabar matriks kompatibilitas & teorema supresi konflik portofolio multi-aturan, serta perumusan indikator keyakinan jujur pada kartu notifikasi **Mesin Alert Pre-Match Telegram (`PRE_10M`)**.
+
+Seluruh angka pada bagian ini dihasilkan 100% secara terprogram dan *offline* (**`0` query ke Supabase**) dari `pipeline_state/dataset_prematch_alert_v4.json` ($N = 2.593$ laga `external_api`: $2.059$ baseline `v1..v3` + $534$ `v4_forward_oos`) dan disimpan secara utuh di `pipeline_state/quant_alert_v4_results.json`.
+
+---
+
+### 10.1 Spesifikasi Ruang Fitur 3-Titik & Persamaan Predikat Boolean Eksak 4 Aturan Terpilih ($\varepsilon = 10^{-9}$)
+
+#### A. Vektor Keadaan 3-Titik pada Checkpoint `PRE_10M` & Invariansi Peran Handicap
+Misalkan $m$ adalah sebuah pertandingan yang baru menyelesaikan tangkapan snapshot `PRE_10M` dengan himpunan checkpoint lengkap $\{\text{PRE\_5H}, \text{PRE\_1H}, \text{PRE\_10M}\}$ setelah deduplikasi deterministik `deduplicate_snapshot_rows(...)` dan konstruksi record 3-titik kanonik `build_trajectory_match_record(...)`.
+
+1. **Kelayakan *Apple-to-Apple* 3-Titik ($C_{3\text{pt}}(m)$):**
+   $$C_{3\text{pt}}(m) \iff \big(\text{is\_comparable\_3pt}(m) = \text{True}\big) \land \big(L_{\text{ref}}(m) \ne \text{None}\big)$$
+   di mana $L_{\text{ref}} = \text{ref\_handicap\_line} \in \frac{1}{4}\mathbb{Z}$ adalah garis handicap perspektif **Home** yang hadir serentak pada jendela snapshot `PRE_5H`, `PRE_1H`, dan `PRE_10M`.
+2. **Konstanta Toleransi Numerik IEEE-754:**
+   $$\varepsilon = 10^{-9}$$
+   Seluruh pertidaksamaan ketat ($>$ atau $<$) maupun batas inklusif ($\ge$ atau $\le$) pada selisih odds desimal wajib menggunakan $\varepsilon = 10^{-9}$ untuk mengeliminasi galat representasi biner IEEE-754 (mis. `1.80 - 1.68 = 0.1200000000000001` atau `1.85 - 1.70 = 0.15000000000000013`).
+3. **Invariansi Sisi Favorit (`giving_handicap`) vs Underdog (`receiving_handicap`) pada $L_{\text{ref}} \ne 0$:**
+   Karena keempat aturan mensyaratkan kelompok pergerakan berada di $\{\text{'giving\_drop'}, \text{'receiving\_drop'}\}$ (yang secara ketat mengisolasi garis Draw No Bet $|L_{\text{ref}}| \le \varepsilon$ serta penurunan dua-sisi `'both\_drop\_*'`), maka setiap pertandingan yang memenuhi salah satu dari 4 aturan **pasti memenuhi $|L_{\text{ref}}| > \varepsilon$**. Pada garis tetap $L_{\text{ref}} \ne 0$ tersebut, pemetaan sisi favorit dan underdog **invarian di seluruh segmen waktu** (`Seg1`, `Seg2`, maupun `Cum`):
+   $$s_{\text{fav}}(L_{\text{ref}}) = \begin{cases} \text{'home'}, & L_{\text{ref}} < -\varepsilon \\ \text{'away'}, & L_{\text{ref}} > +\varepsilon \end{cases}, \qquad s_{\text{und}}(L_{\text{ref}}) = \begin{cases} \text{'home'}, & L_{\text{ref}} > +\varepsilon \\ \text{'away'}, & L_{\text{ref}} < -\varepsilon \end{cases}, \qquad s_{\text{fav}}(L_{\text{ref}}) \ne s_{\text{und}}(L_{\text{ref}})$$
+4. **Dekomposisi Aditif Pergerakan Odds & Asimetri Lawan:**
+   Untuk setiap sisi $s \in \{\text{'home'}, \text{'away'}\}$ dan lawannya $\bar{s} = \{\text{'home'}, \text{'away'}\} \setminus \{s\}$ pada $L_{\text{ref}}$:
+   $$\Delta_{5\text{H}\to 1\text{H}, s} = O_{s, 5\text{H}} - O_{s, 1\text{H}}, \qquad \Delta_{1\text{H}\to 10\text{M}, s} = O_{s, 1\text{H}} - O_{s, 10\text{M}}, \qquad \Delta_{5\text{H}\to 10\text{M}, s} = O_{s, 5\text{H}} - O_{s, 10\text{M}} = \Delta_{5\text{H}\to 1\text{H}, s} + \Delta_{1\text{H}\to 10\text{M}, s}$$
+   Pada segmen $\tau \in \{\text{seg1}, \text{seg2}, \text{cum}\}$ dengan penurunan satu-sisi pada $s$ ($\Delta_{\tau, s}^{\text{drop}} = O_{s, t_0} - O_{s, t_1} > \varepsilon$ dan kenaikan sisi lawan $\Delta_{\tau, \bar{s}}^{\text{opp\_rise}} = O_{\bar{s}, t_1} - O_{\bar{s}, t_0} \ge -\varepsilon$), selisih asimetri didefinisikan sebagai:
+   $$A_\tau = \Delta_{\tau, \bar{s}}^{\text{opp\_rise}} - \Delta_{\tau, s}^{\text{drop}}, \qquad \text{pattern}_\tau = \begin{cases} \text{'equal\_sym'}, & |A_\tau| \le 0.01 + \varepsilon \\ \text{'rise\_gt\_drop'}, & A_\tau > 0.01 + \varepsilon \\ \text{'drop\_gt\_rise'}, & A_\tau < -0.01 - \varepsilon \end{cases}$$
+   Perubahan margin bandar kumulatif (dalam *percentage points*) dengan pembulatan 2 desimal sesuai `compute_drop_vs_rise` adalah:
+   $$m_t = \operatorname{round}\!\left(\left(\frac{1}{O_{\text{home}, t}} + \frac{1}{O_{\text{away}, t}} - 1\right)\times 100,\; 2\right), \qquad \Delta m_{\text{cum}} = \operatorname{round}(m_{10\text{M}} - m_{5\text{H}},\; 2)$$
+
+---
+
+#### B. Persamaan Predikat Boolean Eksak Keempat Aturan Alert (`PRE_10M`)
+
+Seluruh aturan dieksekusi dengan arah **`FOLLOW`** pada `triggered_checkpoint = 'PRE_10M'`, menyimpan `line_at_trigger = L_ref` (perspektif **Home**) dan `odds_at_trigger = O_{s^*, 10M}`.
+
+1. **`RULE_1_LATE_ASYM_UNDERDOG` (`rule_name = 'V3_OVR_E5'` — Tier `⭐ UTAMA`):**
+   - **Domain Kalender:** `overall` (aktif 168 jam/minggu: `weekend` $\cup$ `normal_day`).
+   - **Persamaan Predikat Eksak $\mathcal{P}_1(m)$:**
+     $$\mathcal{P}_1(m) \iff C_{3\text{pt}}(m) \;\land\; \big(\text{mv}_{1\text{H}\to 10\text{M}} = \text{'receiving\_drop'}\big) \;\land\; \big(A_{\text{seg2}} > 0.01 + \varepsilon\big) \;\land\; \big(\Delta_{1\text{H}\to 10\text{M}, s_1} > 0.15 + \varepsilon\big)$$
+     dengan sisi terpilih $s_1 = \text{dropped\_side}_{1\text{H}\to 10\text{M}} = s_{\text{und}}(L_{\text{ref}})$.
+   - **Sub-Tier Super (`is_super_drop_gt_020`):**
+     $$\mathcal{P}_{1}^{\text{super}}(m) \iff \mathcal{P}_1(m) \;\land\; \big(\Delta_{1\text{H}\to 10\text{M}, s_1} > 0.20 + \varepsilon\big)$$
+     Jika $\mathcal{P}_{1}^{\text{super}}(m)$ bernilai `True`, sinyal ditandai dengan `sub_triggers = ["SUPER_DD_GT_020"]` dan badge `⭐ UTAMA [SUPER DROP >0.20]`; jika $0.15 + \varepsilon < \Delta_{1\text{H}\to 10\text{M}, s_1} \le 0.20 + \varepsilon$, ditandai `sub_triggers = ["STD_DD_015_020"]`.
+
+2. **`RULE_2_WK_EARLY_UNDERDOG_RIDGE` (`rule_name = 'V3_WK_E1'` — Tier `⭐ UTAMA`):**
+   - **Domain Kalender:** `weekend` (`classify_day_type_wib(kickoff_ts) == 'weekend'`, yakni Jumat `12:00:00` s.d. Senin `12:00:00 WIB` inklusif).
+   - **Persamaan Predikat Eksak $\mathcal{P}_2(m)$:**
+     $$\mathcal{P}_2(m) \iff C_{3\text{pt}}(m) \;\land\; \big(\text{day\_type} = \text{'weekend'}\big) \;\land\; \big(\text{mv}_{5\text{H}\to 1\text{H}} = \text{'receiving\_drop'}\big) \;\land\; \big(0.12 - \varepsilon \le \Delta_{5\text{H}\to 1\text{H}, s_2} \le 0.18 + \varepsilon\big)$$
+     dengan sisi terpilih $s_2 = \text{dropped\_side}_{5\text{H}\to 1\text{H}} = s_{\text{und}}(L_{\text{ref}})$.
+
+3. **`RULE_3_WK_LATE_SHIFT_FAVORITE` (`rule_name = 'V3_WK_E2'` — Tier `⭐ UTAMA`):**
+   - **Domain Kalender:** `weekend` (Jumat `12:00:00` s.d. Senin `12:00:00 WIB` inklusif).
+   - **Persamaan Predikat Eksak $\mathcal{P}_3(m)$:**
+     $$\mathcal{P}_3(m) \iff C_{3\text{pt}}(m) \;\land\; \big(\text{day\_type} = \text{'weekend'}\big) \;\land\; \big(\text{mv}_{1\text{H}\to 10\text{M}} = \text{'giving\_drop'}\big) \;\land\; \big(|L_{\text{main}, 10\text{M}} - L_{\text{main}, 1\text{H}}| > \varepsilon\big) \;\land\; \big(0.12 + \varepsilon < \Delta_{1\text{H}\to 10\text{M}, s_3} \le 0.18 + \varepsilon\big)$$
+     dengan sisi terpilih $s_3 = \text{dropped\_side}_{1\text{H}\to 10\text{M}} = s_{\text{fav}}(L_{\text{ref}})$ dan `main_line_shift_1h_10m` $= L_{\text{main}, 10\text{M}} - L_{\text{main}, 1\text{H}}$ (pergeseran *main balanced line* yang terjadi tepat pada Segmen 2 pasca-lineup, sesuai implementasi kanonik `src/analysis/prematch_drop.py:5339`).
+
+4. **`RULE_4_HOME_SHARP_VIG_SNIPER` (`rule_name = 'SNIPER_TB02_TB01'` — Tier `🔥 SNIPER >=80% [EXPERIMENTAL - LOW SAMPLE]`):**
+   - **Domain Kalender:** `overall` (aktif semua hari).
+   - **Persamaan Predikat Eksak Union Klaster A $\mathcal{P}_4(m) = \mathcal{P}_{4,\text{base}}(m) \land \big(\mathcal{T}_{\text{TB02}}(m) \lor \mathcal{T}_{\text{TB01}}(m)\big)$:**
+     $$\mathcal{P}_{4,\text{base}}(m) \iff C_{3\text{pt}}(m) \;\land\; \big(\text{mv}_{5\text{H}\to 10\text{M}} \in \{\text{'giving\_drop'}, \text{'receiving\_drop'}\}\big) \;\land\; \big(\text{dropped\_side}_{5\text{H}\to 10\text{M}} = \text{'home'}\big) \;\land\; \big(\Delta_{\text{cum}, \text{away}}^{\text{opp\_rise}} > 0.18 + \varepsilon\big)$$
+     $$\mathcal{T}_{\text{TB02}}(m) \iff \big(\text{pre\_10m\_main\_balance\_label} = \text{'balanced'}\big), \qquad \mathcal{T}_{\text{TB01}}(m) \iff \big(\Delta m_{\text{cum}} < -0.50 - \varepsilon\big)$$
+     $$\mathcal{P}_4(m) \iff \mathcal{P}_{4,\text{base}}(m) \;\land\; \big(\mathcal{T}_{\text{TB02}}(m) \lor \mathcal{T}_{\text{TB01}}(m)\big)$$
+     dengan sisi terpilih selalu $s_4 = \text{'home'}$. Sub-varian pemicu dicatat secara deterministik ke `sub_triggers` $\subseteq \{\text{"TB\#02"}, \text{"TB\#01"}\}$.
+
+---
+
+#### C. Definisi Metrik Evaluasi Standar & Risiko Kurva Ekuitas
+Untuk barisan sinyal terurut kronologis $\big((m_1, s_1), \dots, (m_N, s_N)\big)$ berdasarkan `(kickoff_ts_utc, const_id)` dengan hasil settlement `settle_asian_handicap_outcome` $\omega_t \in \{\text{win}, \text{half\_win}, \text{push}, \text{half\_lose}, \text{lose}\}$ dan harga eksekusi $O_t = O_{s_t, 10\text{M}}$:
+- **Effective Win Rate (`EffWR`) & 95% Wilson CI:**
+  $$N_{\text{dec}} = W + HW + HL + L, \qquad W_{\text{eff}} = W + 0.5\cdot HW, \qquad \text{EffWR} = \frac{W_{\text{eff}}}{N_{\text{dec}}}\times 100\%$$
+  dengan interval kepercayaan 95% Wilson Score $\text{CI}_{95}(W_{\text{eff}}, N_{\text{dec}})$ ($z = 1.959964$).
+- **Profit Flat-Stake (1u), ROI, & Max Drawdown Kronologis (`MaxDD`):**
+  $$\text{pnl}_t = \begin{cases} O_t - 1, & \omega_t = \text{win} \\ \frac{1}{2}(O_t - 1), & \omega_t = \text{half\_win} \\ 0, & \omega_t = \text{push} \\ -0.5, & \omega_t = \text{half\_lose} \\ -1.0, & \omega_t = \text{lose} \end{cases}, \qquad \text{Profit} = \sum_{t=1}^N \text{pnl}_t, \qquad \text{ROI} = \frac{\text{Profit}}{N}\times 100\%$$
+  $$E_0 = 0, \quad E_k = \sum_{t=1}^k \text{pnl}_t, \quad M_k = \max_{0 \le j \le k} E_j, \quad \text{MaxDD} = \max_{0 \le k \le N} (M_k - E_k)$$
+- **Brier Score Pasar (`brier_decided` / `brier_all`):** Mengukur kalibrasi probabilitas adil no-vig $p_{\text{novig}, 10\text{M}, t}$ terhadap target kontinu $y_{\text{cont}} \in \{1.00, 0.75, 0.50, 0.25, 0.00\}$ (`brier_all`) dan target biner terbobot pada laga *decided* (`brier_decided`), persis mengikuti `evaluate_records` di `src/analysis/prematch_drop.py`.
+
+---
+
+### 10.2 Evaluasi Kuantitatif Per-Rule Lintas 4 Era (`v1`, `v2`, `v3`, `v4_forward_oos`, `v1..v3`, `ALL v1..v4`) & Irisan Kalender
+
+#### Tabel 10.2.A — Performa Lintas 4 Era (`Overall` Scope) untuk 4 Aturan Kanonik & Sub-Variannya
+
+| Aturan / Sub-Varian & Split Era | $N (N_{\text{dec}})$ | `W/HW/P/HL/L` | **EffWR** | **95% Wilson CI** | **Profit (`u`)** | **ROI** | Avg / Med `O_10m` | `Brier (Dec/All)` | **MaxDD (`u`)** | Sinyal/Hari (`% Pop`) |
+| :--- | :---: | :---: | ---: | :---: | ---: | ---: | :---: | :---: | ---: | :---: |
+| **`#1 V3_OVR_E5`** · `v1_in_sample` (`410`) | `6 (6)` | `4/0/0/0/2` | **66.67%** | `[30.00, 90.32]` | `+0.40u` | **+6.67%** | `1.635` / `1.620` | `0.2208 / 0.2208` | `1.43u` | `3.00/hr` (`1.46%`) |
+| **`#1 V3_OVR_E5`** · `v2_oos_expansion` (`956`) | `18 (18)` | `12/2/0/0/4` | **72.22%** | `[49.13, 87.50]` | `+4.03u` | **+22.38%** | `1.617` / `1.619` | `0.2216 / 0.2025` | `2.00u` | `3.60/hr` (`1.88%`) |
+| **`#1 V3_OVR_E5`** · `v3_prospective_oos` (`693`) | `12 (12)` | `10/0/0/1/1` | **83.33%** | `[55.20, 95.30]` | `+5.05u` | **+42.07%** | `1.644` / `1.640` | `0.2102 / 0.1965` | `1.00u` | `3.00/hr` (`1.73%`) |
+| **`#1 V3_OVR_E5`** · *Baseline `v1..v3` (`2.059`)* | *`36 (36)`* | *`26/2/0/1/7`* | ***75.00%*** | *`[58.93, 86.25]`* | *`+9.48u`* | ***+26.32%*** | *`1.629` / `1.630`* | *`0.2177 / 0.2035`* | *`2.00u`* | *`4.50/hr` (`1.75%`)* |
+| **`#1 V3_OVR_E5`** · **`v4_forward_oos` (`534`)** | **`12 (12)`** | `6/2/0/1/3` | **58.33%** | `[31.95, 80.67]` | **`+0.69u`** | **+5.71%** | `1.615` / `1.641` | `0.2261 / 0.1829` | `1.50u` | `6.00/hr` (`2.25%`) |
+| **`#1 V3_OVR_E5`** · **`ALL v1..v4` (`2.593`)** | **`48 (48)`** | `32/4/0/2/10` | **70.83%** | **`[56.82, 81.76]`** | **`+10.16u`** | **+21.17%** | `1.625` / `1.630` | `0.2196 / 0.1984` | **`2.00u`** | `5.33/hr` (`1.85%`) |
+| &nbsp;&nbsp;↳ Sub `Super >0.20` · `v1..v3` / **`v4`** / **`ALL`** | `18` / **`2`** / **`20`** | `16/1/0/1/2` *(ALL)* | `80.56%` / **`100.0%`** / **`82.50%`** | **`[61.14, 93.39]`** | `+6.15` / **`+1.15`** / **`+7.30u`** | `+34.17%` / **`+57.30%`** / **`+36.48%`** | `1.600` / `1.600` | `0.1997 / 0.1837` | **`1.00u`** | `2.22/hr` (`0.77%`) |
+| &nbsp;&nbsp;↳ Sub `Std (0.15,0.20]` · `v1..v3` / `v4` / `ALL` | `18` / `10` / `28` | `16/3/0/1/8` *(ALL)* | `69.44%` / `50.00%` / `62.50%` | `[44.11, 77.87]` | `+3.33` / `-0.46` / `+2.87u` | `+18.48%` / `-4.61%` / `+10.24%` | `1.644` / `1.661` | `0.2342 / 0.2089` | `2.43u` | `3.11/hr` (`1.08%`) |
+| **`#2 V3_WK_E1`** · `v1_in_sample` (`410`) | `10 (9)` | `6/0/1/0/3` | **66.67%** | `[35.42, 87.94]` | `+1.21u` | **+12.10%** | `1.715` / `1.705` | `0.2374 / 0.2137` | `2.00u` | `5.00/hr` (`2.44%`) |
+| **`#2 V3_WK_E1`** · `v2_oos_expansion` (`956`) | `6 (6)` | `6/0/0/0/0` | **100.00%** | `[60.97, 100.0]` | `+4.49u` | **+74.80%** | `1.748` / `1.753` | `0.2264 / 0.2264` | `0.00u` | `1.20/hr` (`0.63%`) |
+| **`#2 V3_WK_E1`** · `v3_prospective_oos` (`693`) | `17 (15)` | `10/0/2/0/5` | **66.67%** | `[41.71, 84.82]` | `+2.15u` | **+12.62%** | `1.700` / `1.680` | `0.2413 / 0.2131` | `1.17u` | `4.25/hr` (`2.45%`) |
+| **`#2 V3_WK_E1`** · *Baseline `v1..v3` (`2.059`)* | *`33 (30)`* | *`22/0/3/0/8`* | ***73.33%*** | *`[55.55, 85.82]`* | *`+7.84u`* | ***+23.77%*** | *`1.713` / `1.700`* | *`0.2371 / 0.2157`* | *`1.20u`* | *`4.12/hr` (`1.60%`)* |
+| **`#2 V3_WK_E1`** · **`v4_forward_oos` (`534`)** | **`13 (12)`** | `3/2/1/1/6` | **33.33%** | `[13.81, 60.94]` | **`-3.65u`** | **-28.04%** | `1.684` / `1.664` | `0.2687 / 0.2033` | `4.36u` | `6.50/hr` (`2.43%`) |
+| **`#2 V3_WK_E1`** · **`ALL v1..v4` (`2.593`)** | **`46 (42)`** | `25/2/4/1/14` | **61.90%** | **`[46.81, 75.00]`** | **`+4.20u`** | **+9.13%** | `1.705` / `1.694` | `0.2453 / 0.2122` | **`5.21u`** | `5.11/hr` (`1.77%`) |
+| **`#3 V3_WK_E2`** · `v1_in_sample` (`410`) | `11 (10)` | `7/2/1/0/1` | **80.00%** | `[49.02, 94.33]` | `+4.73u` | **+42.99%** | `1.698` / `1.665` | `0.2254 / 0.1736` | `1.00u` | `5.50/hr` (`2.68%`) |
+| **`#3 V3_WK_E2`** · `v2_oos_expansion` (`956`) | `9 (9)` | `5/0/0/0/4` | **55.56%** | `[26.67, 81.12]` | `-0.68u` | **-7.56%** | `1.651` / `1.650` | `0.2541 / 0.2541` | `3.00u` | `1.80/hr` (`0.94%`) |
+| **`#3 V3_WK_E2`** · `v3_prospective_oos` (`693`) | `16 (15)` | `11/2/1/0/2` | **80.00%** | `[54.81, 92.95]` | `+5.99u` | **+37.46%** | `1.692` / `1.666` | `0.2134 / 0.1792` | `1.00u` | `4.00/hr` (`2.31%`) |
+| **`#3 V3_WK_E2`** · *Baseline `v1..v3` (`2.059`)* | *`36 (34)`* | *`23/4/2/0/7`* | ***73.53%*** | *`[56.88, 85.40]`* | *`+10.04u`* | ***+27.90%*** | *`1.683` / `1.666`* | *`0.2282 / 0.1962`* | *`3.00u`* | *`4.50/hr` (`1.75%`)* |
+| **`#3 V3_WK_E2`** · **`v4_forward_oos` (`534`)** | **`12 (12)`** | `8/0/0/1/3` | **66.67%** | `[39.06, 86.19]` | **`+1.95u`** | **+16.28%** | `1.669` / `1.635` | `0.2396 / 0.2245` | `1.53u` | `6.00/hr` (`2.25%`) |
+| **`#3 V3_WK_E2`** · **`ALL v1..v4` (`2.593`)** | **`48 (46)`** | `31/4/2/1/10` | **71.74%** | **`[57.45, 82.68]`** | **`+12.00u`** | **+24.99%** | `1.680` / `1.663` | `0.2312 / 0.2033` | **`3.00u`** | `5.33/hr` (`1.85%`) |
+| **`#4 SNIPER_TB02_TB01`** · `v1_in_sample` (`410`) | `8 (8)` | `6/1/0/0/1` | **81.25%** | `[46.68, 95.55]` | `+3.53u` | **+44.10%** | `1.700` / `1.673` | `0.2126 / 0.1917` | `1.00u` | `4.00/hr` (`1.95%`) |
+| **`#4 SNIPER_TB02_TB01`** · `v2_oos_expansion` (`956`) | `12 (12)` | `10/0/0/0/2` | **83.33%** | `[55.20, 95.30]` | `+5.28u` | **+43.96%** | `1.725` / `1.718` | `0.2193 / 0.2193` | `1.09u` | `2.40/hr` (`1.26%`) |
+| **`#4 SNIPER_TB02_TB01`** · `v3_prospective_oos` (`693`) | `10 (9)` | `8/0/1/1/0` | **88.89%** | `[56.50, 98.01]` | `+5.20u` | **+51.96%** | `1.696` / `1.699` | `0.2030 / 0.1682` | `0.50u` | `2.50/hr` (`1.44%`) |
+| **`#4 SNIPER_TB02_TB01`** · *Baseline `v1..v3` (`2.059`)* | *`30 (29)`* | *`24/1/1/1/3`* | ***84.48%*** | *`[67.43, 93.47]`* | *`+14.00u`* | ***+46.66%*** | *`1.709` / `1.690`* | *`0.2126 / 0.1949`* | *`1.09u`* | *`3.75/hr` (`1.46%`)* |
+| **`#4 SNIPER_TB02_TB01`** · **`v4_forward_oos` (`534`)** | **`3 (3)`** | `2/0/0/0/1` | **66.67%** | `[20.77, 93.85]` | **`+0.67u`** | **+22.17%** | `1.790` / `1.830` | `0.2559 / 0.2559` | `1.00u` | `1.50/hr` (`0.56%`) |
+| **`#4 SNIPER_TB02_TB01`** · **`ALL v1..v4` (`2.593`)** | **`33 (32)`** | `26/1/1/1/4` | **82.81%** | **`[66.45, 92.14]`** | **`+14.66u`** | **+44.44%** | `1.716` / `1.697` | `0.2168 / 0.2005` | **`1.09u`** | `3.67/hr` (`1.27%`) |
+| &nbsp;&nbsp;↳ Sub `TB#02` (`pre10m_bal`) · `v1..v3` / **`v4`** / **`ALL`** | `23` / **`3`** / **`26`** | `21/1/0/0/4` *(ALL)* | `84.78%` / **`66.67%`** / **`82.69%`** | `[64.27, 92.69]` | `+11.08` / **`+0.67`** / **`+11.74u`** | `+48.17%` / **`+22.17%`** / **`+45.17%`** | `1.729` / `1.699` | `0.2198 / 0.2133` | `1.09u` | `2.89/hr` (`1.00%`) |
+| &nbsp;&nbsp;↳ Sub `TB#01` (`vig<-0.50`) · `v1..v3` / **`v4`** / **`ALL`** | `21(20)` / **`2`** / **`23(22)`** | `19/1/1/1/1` *(ALL)* | `87.50%` / **`100.0%`** / **`88.64%`** | **`[69.38, 96.41]`** | `+11.03` / **`+1.67`** / **`+12.70u`** | `+52.53%` / **`+83.25%`** / **`+55.20%`** | `1.719` / `1.690` | `0.2100 / 0.1872` | `1.00u` | `2.56/hr` (`0.89%`) |
+| &nbsp;&nbsp;↳ Sub `TB#02 ∩ TB#01` · `v1..v3` / **`v4`** / **`ALL`** | `14` / **`2`** / **`16`** | `14/1/0/0/1` *(ALL)* | `89.29%` / **`100.0%`** / **`90.62%`** | `[67.71, 97.80]` | `+8.11` / **`+1.67`** / **`+9.78u`** | `+57.94%` / **`+83.25%`** / **`+61.11%`** | `1.741` / `1.718` | `0.2126 / 0.2021` | `1.00u` | `1.78/hr` (`0.62%`) |
+
+---
+
+#### Tabel 10.2.B — Dekomposisi Kalender `Weekend` vs `Normal Day` (`v1..v3`, `v4_forward_oos`, & `ALL v1..v4`)
+
+*(Catatan jadwal: batch `v4_forward_oos` diambil pada Minggu sore `2026-11-29 16:30 WIB` s.d. Senin pagi `2026-11-30 06:30 WIB`, sehingga 100% dari `534` laga `v4` berada di rezim `weekend`, dan `0` laga di `normal_day`.)*
+
+| Aturan | **`weekend` (`v1..v3`: `1.452`)** | **`weekend` (`v4`: `534`)** | **`weekend` (`ALL v1..v4`: `1.986`)** | **`normal_day` (`ALL v1..v4`: `607`)** |
+| :--- | :--- | :--- | :--- | :--- |
+| **`#1 V3_OVR_E5`** *(Overall)* | `26(26)` \| **71.15%** \| **+20.17%** (`+5.24u`, DD `2.00u`) | `12(12)` \| **58.33%** \| **+5.71%** (`+0.69u`, DD `1.50u`) | `38(38)` \| **67.11%** `[51.21, 79.86]` \| **+15.60%** (`+5.93u`) | `10(10)` \| **85.00%** `[54.12, 96.46]` \| **+42.33%** (`+4.23u`, DD `1.00u`) |
+| &nbsp;&nbsp;↳ Sub `Super >0.20` | `12(12)` \| **79.17%** \| **+35.58%** (`+4.27u`, DD `1.00u`) | `2(2)` \| **100.00%** \| **+57.30%** (`+1.15u`, DD `0.00u`) | `14(14)` \| **82.14%** `[56.15, 94.29]` \| **+38.69%** (`+5.42u`) | `6(6)` \| **83.33%** `[43.65, 96.99]` \| **+31.33%** (`+1.88u`, DD `1.00u`) |
+| **`#2 V3_WK_E1`** *(Weekend Only)* | `33(30)` \| **73.33%** \| **+23.77%** (`+7.84u`, DD `1.20u`) | `13(12)` \| **33.33%** \| **-28.04%** (`-3.65u`, DD `4.36u`) | `46(42)` \| **61.90%** `[46.81, 75.00]` \| **+9.13%** (`+4.20u`) | `0(0)` *(Nonaktif di `normal_day`)* |
+| **`#3 V3_WK_E2`** *(Weekend Only)* | `36(34)` \| **73.53%** \| **+27.90%** (`+10.04u`, DD `3.00u`) | `12(12)` \| **66.67%** \| **+16.28%** (`+1.95u`, DD `1.53u`) | `48(46)` \| **71.74%** `[57.45, 82.68]` \| **+24.99%** (`+12.00u`) | `0(0)` *(Nonaktif di `normal_day`)* |
+| **`#4 SNIPER_TB02_TB01`** *(Overall)* | `19(18)` \| **86.11%** \| **+48.54%** (`+9.22u`, DD `1.00u`) | `3(3)` \| **66.67%** \| **+22.17%** (`+0.67u`, DD `1.00u`) | `22(21)` \| **83.33%** `[62.64, 93.71]` \| **+44.95%** (`+9.89u`) | `11(11)` \| **81.82%** `[52.30, 94.86]` \| **+43.42%** (`+4.78u`, DD `1.09u`) |
+
+---
+
+#### Tabel 10.2.C — Kontrol Kualitas Data, Asimetri Sisi `Home` vs `Away`, & Audit Konsentrasi Liga (`ALL v1..v4`)
+
+| Aturan | `full_complete` (`2.029`) | `prematch_only` (`564`) | `Picked Home` | `Picked Away` | **Audit Konsentrasi Liga (`HHI` / `L2O ROI`)** |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`#1 V3_OVR_E5`** | `37(37)` \| **74.32%** \| **+27.10%** | `11(11)` \| `59.09%` \| `+1.23%` | `18(18)` \| **77.78%** \| **+30.42%** | `30(30)` \| **66.67%** \| **+15.62%** | `HHI = 0.0252` (`38` liga unik; `warn = False`; **L2O ROI `+17.28%`**) |
+| **`#2 V3_WK_E1`** | `39(35)` \| `57.14%` \| `+1.82%` | `7(7)` \| **85.71%** \| **+49.83%** | `13(12)` \| **75.00%** \| **+25.75%** | `33(30)` \| `56.67%` \| `+2.58%` | `HHI = 0.0331` (`37` liga unik; `warn = False`; **L2O ROI `+3.07%`**) |
+| **`#3 V3_WK_E2`** | `38(36)` \| **75.00%** \| **+31.49%** | `10(10)` \| `60.00%` \| `+0.30%` | `29(28)` \| **67.86%** \| **+17.21%** | `19(18)` \| **77.78%** \| **+36.87%** | `HHI = 0.0217` (`41` liga unik; `warn = False`; **L2O ROI `+22.14%`**) |
+| **`#4 SNIPER_TB02_TB01`** | `28(27)` \| **83.33%** \| **+46.30%** | `5(5)` \| **80.00%** \| **+34.02%** | `33(32)` \| **82.81%** \| **+44.44%** | `0(0)` *(Khusus `Home`)* | `HHI = 0.0450` (`27` liga unik; `warn = False`; **L2O ROI `+39.08%`**) |
+
+> **Temuan Kunci Evaluasi Per-Rule (`10.2`):**
+> 1. **Tiga dari empat aturan (`#1`, `#3`, `#4`) langsung mencetak ekspektasi positif pada *True Forward OOS* `v4`** (`+5.71%`, `+16.28%`, dan `+22.17%` ROI), bahkan **positif di keempat-empatnya era (`4/4` era positif)** untuk `#1 V3_OVR_E5`, sub-tier `#1 Super >0.20` (`82.50% EffWR`, `+36.48% ROI`, MaxDD `1.00u`), dan `#4 SNIPER_TB02_TB01` (`82.81% EffWR`, `+44.44% ROI`, MaxDD `1.09u`).
+> 2. **Nol Konsentrasi Liga Semu:** Keempat aturan memiliki indeks Herfindahl-Hirschman sangat rendah (`HHI` $\in [0.0217, 0.0450] \ll 0.10$) dan seluruhnya mempertahankan ROI positif setelah 2 liga paling menguntungkan dikeluarkan (`Leave-Top-2-Out ROI` `+3.07%` s.d. `+39.08%`).
+
+---
+
+### 10.3 Analisis Forensik `Rule #2 (V3_WK_E1)` pada `v4_forward_oos` (`33,33%`, `4/12`) & Audit Objektif Guard Anti-Whipsaw
+
+Mengapa `V3_WK_E1` turun dari `73,33%` (`22/30`, `+23,77% ROI`) pada `v1..v3` menjadi **`33,33%` (`4.0/12`, `-28,04% ROI`, `-3.65u`)** pada `v4_forward_oos`? Kita membedah seluruh 13 pertandingan `v4_forward_oos` di terminal beserta distribusi statistik dan 7 kandidat guard struktural.
+
+#### A. Tabel Forensik 13 Pertandingan `V3_WK_E1` pada `v4_forward_oos`
+
+| `const_id` | Kickoff WIB & Liga | Laga (`Skor FT`) | Pick (`Hdp`) | Path `O_pick` (`5H->1H->10M`) | $\Delta_1, \Delta_2, \Delta_{\text{cum}}$ | Path `L_main` (`Shift Pat`) | Pola Seg2 & Asim Seg1 | Konflik `#3`? | Hasil (`PnL`) |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :---: | :---: |
+| `397695788` | `11-29 18:00` · UZB Pro | Nasaf vs OKMK (`3-0`) | Away (`+0.75`) | `1.789->1.664->1.664` | `+0.125, 0.000, +0.125` | `-0.75->-0.50->-0.50` (`early_shift`) | `early_drop_hold` · `R>D` | Tidak | **L** (`-1.00u`) |
+| `397347548` | `11-29 18:30` · SGP PL | Tampines vs Jurong (`1-0`) | Away (`+1.00`) | `1.760->1.615->1.615` | `+0.145, 0.000, +0.145` | `-1.00->-0.75->-0.75` (`early_shift`) | `early_drop_hold` · `R>D` | Tidak | **P** (`0.00u`) |
+| `397491344` | `11-29 19:30` · KEN PL | Leopards vs Tusker (`1-1`) | Away (`+0.25`) | `1.690->1.540->1.560` | `+0.150, -0.020, +0.130` | `-0.25->0.00->0.00` (`early_shift`) | `early_drop_rebound` · `R>D` | Tidak | **HW** (`+0.28u`) |
+| `397361182` | `11-29 20:30` · ITA Serie D | Ciserano vs Caldiero (`0-0`) | Home (`+0.50`) | `1.870->1.740->1.870` | `+0.130, -0.130, 0.000` | `+0.50->+0.50->+0.50` (`no_shift`) | `net_unchanged` · `EQ` | Tidak | **W** (`+0.87u`) |
+| `397364689` | `11-29 20:30` · ITA Serie D | Notaresco vs Fossombrone (`1-0`) | Away (`+0.50`) | `1.700->1.580->1.580` | `+0.120, 0.000, +0.120` | `-0.50->-0.25->-0.25` (`early_shift`) | `early_drop_hold` · `R>D` | Tidak | **L** (`-1.00u`) |
+| `397377430` | `11-29 20:30` · ITA Serie D | Ragusa vs Enna (`3-1`) | Away (`+0.50`) | `1.750->1.630->1.727` | `+0.120, -0.097, +0.023` | **`-0.50->-0.25->-0.50` (`shift_rebound`)** | `early_drop_rebound` · `R>D` | Tidak | **L** (`-1.00u`) |
+| **`397376514`** | `11-29 22:00` · POR Nac | **Brito vs Vinhais (`2-0`)** | Away (`+1.50`) | `1.909->1.730->1.890` | `+0.179, -0.160, +0.019` | **`-1.50->-1.25->-1.50` (`shift_rebound`)** | `early_drop_rebound` · `R>D` | **YA (`#3` Home W)** | **L** (`-1.00u`) |
+| `397376529` | `11-29 22:00` · POR Nac | Ponte da Barca vs Celoricense (`2-1`) | Home (`+0.25`) | `1.940->1.800->1.800` | `+0.140, 0.000, +0.140` | `+0.25->+0.25->+0.25` (`no_shift`) | `early_drop_hold` · `D>R` | Tidak | **W** (`+0.80u`) |
+| `396786042` | `11-29 22:30` · QAT Champ | Qatar SC vs Al-Shahaniya (`2-2`) | Away (`+0.25`) | `1.890->1.760->1.690` | `+0.130, +0.070, +0.200` | `-0.25->-0.25->0.00` (`late_shift`) | `monotonic_drop` · `EQ` | Tidak | **HW** (`+0.35u`) |
+| `397043595` | `11-29 23:30` · BIH PL | Borac BL vs Sarajevo (`3-2`) | Away (`+0.75`) | `1.960->1.840->1.840` | `+0.120, 0.000, +0.120` | `-0.75->-0.75->-0.75` (`no_shift`) | `early_drop_hold` · `D>R` | Tidak | **HL** (`-0.50u`) |
+| `397162747` | `11-30 00:00` · ESP 2ª RFEF | Manresa vs Girona II (`3-0`) | Away (`+0.25`) | `1.770->1.590->1.580` | `+0.180, +0.010, +0.190` | `-0.25->0.00->0.00` (`early_shift`) | `monotonic_drop` · `R>D` | Tidak | **L** (`-1.00u`) |
+| `397729466` | `11-30 03:00` · PER Liga 2 | ADA Jaen vs San Martin (`1-0`) | Away (`+0.50`) | `1.710->1.560->1.520` | `+0.150, +0.040, +0.190` | `-0.50->-0.25->-0.25` (`early_shift`) | `monotonic_drop` · `R>D` | Tidak | **L** (`-1.00u`) |
+| `397751445` | `11-30 05:00` · CHI Segunda | Rengo vs Ovalle (`0-0`) | Home (`+0.50`) | `1.710->1.540->1.560` | `+0.170, -0.020, +0.150` | `+0.50->+0.25->+0.25` (`early_shift`) | `early_drop_rebound` · `R>D` | Tidak | **W** (`+0.56u`) |
+
+---
+
+#### B. Pengujian 3 Hipotesis Penyebab Penurunan (`Whipsaw` vs `Equal_Sym` vs `Varians Sampel Kecil & Regression-to-the-Mean`)
+
+1. **Uji Hipotesis `equal_sym` — Ditolak 100%:**
+   - Pada `v4_forward_oos`, hanya terdapat `2` laga dengan `drop_rise_pattern_seg1 == 'equal_sym'` (`Ciserano 0-0 Caldiero` **WIN** `+0.87u` dan `Qatar SC 2-2 Al-Shahaniya` **HALF-WIN** `+0.345u` $\implies$ `75.00% EffWR`, `+60.75% ROI`). Sebaliknya, kerugian terkonsentrasi pada `rise_gt_drop` (`1.5/8 = 18.75% EffWR`, `-5.16u`). Membuang `equal_sym` justru merusak performa baik di `v1..v3` (`72.00%` vs `73.33%`) maupun di `v4` (`25.00%` vs `33.33%`).
+2. **Uji Hipotesis *Whipsaw / Rebound* Segmen 2 — Terbukti Dualistik (Hanya `shift_rebound_opposite` & Konflik `#3` yang Benar-Benar Rusak Secara Struktural):**
+   - **Bukan Rebound Odds Biasa:** Pada `v4_forward_oos`, **4 dari 6 kekalahan penuh + 1 kekalahan separuh** justru terjadi pada pertandingan **tanpa rebound odds sama sekali** di Segmen 2, yakni `monotonic_drop` (`16.67% EffWR`, `-55.17% ROI`: `Manresa 3-0 Girona II`, `ADA Jaen 1-0 San Martin`) dan `early_drop_hold` (`25.00% EffWR`, `-34.00% ROI`: `Nasaf 3-0 OKMK`, `Notaresco 1-0 Fossombrone`, `Borac 3-2 Sarajevo`). Sementara di `v1..v3`, rebound odds ringan/sedang tanpa pembalikan main line mencetak `73.33%–76.92% EffWR`!
+   - **Whipsaw Main Line Sejati (`main_line_shift_pattern == 'shift_rebound_opposite'` & Konflik `Rule #3`):** Sebaliknya, ketika *main balanced line* bergeser di Segmen 1 lalu **berbalik membatalkan pergeseran tersebut di Segmen 2** (`shift_rebound_opposite`, selaras temuan populasi `weekend` Bagian 9.2 A.2 baris `1284` di mana `receiving_drop + shift_rebound_opposite` hancur di `19.23% EffWR` / `-58.56% ROI`!), kedua laga di `v4` kalah telak **`0/2 = 0.00%` (`-2.00u`: `Ragusa 3-1 Enna` dan konflik `Brito 2-0 Vinhais`)**, dan pada gabungan `v1..v4` sub-kelompok `shift_rebound_opposite` di dalam `Rule #2` merugi **`42.86% EffWR` / `-19.71% ROI` (`N = 7`)** (khususnya `3` laga yang berkonflik langsung dengan `Rule #3`: `33.33% EffWR` / `-39.00% ROI`).
+3. **Uji Statistik Varians Sampel Kecil ($n_{\text{dec}} = 12$) & *Regression-to-the-Mean* Grid-Scan:**
+   - Perbandingan proporsi `v4` (`4/12 = 33.33%`) vs `v1..v3` (`22/30 = 73.33%`) menghasilkan $z = -2.4115$ ($p = 0.0159$, Fisher exact dua-arah $p = 0.0324$).
+   - Namun karena `V3_WK_E1` ditemukan melalui *grid-scan* (`EXPLORATORY_GRID_RANGE`), estimasi titik `73.33%` pada `v1..v3` mengandung bias seleksi positif (*Winner's Curse*). Probabilitas ekor bawah Binomial eksak $P(K \le 4 \mid n = 12, p_0)$ pada berbagai tingkat probabilitas dasar sejati $p_0$ adalah:
+     - Terhadap $p_0 = 0.7333$ (estimasi titik `v1..v3`): $P(K \le 4) = 0.0043$ (`0.43%`).
+     - Terhadap $p_0 = 0.6489$ (induk global `V3_OVR_E4` pra-`v4`): $P(K \le 4) = 0.0260$ (`2.60%`).
+     - Terhadap $p_0 = 0.6190$ (rata-rata gabungan `ALL v1..v4`): $P(K \le 4) = 0.0429$ (`4.29%` — ~1 dari 23 batch kecil!).
+     - Terhadap $p_0 = 0.5555$ (**batas bawah 95% Wilson LCB `v1..v3`**): **$P(K \le 4) = 0.1045$ (`10.45%` — >1 dari 10 batch kecil!)**.
+   - Selain itu, pada `v4_forward_oos`, `10/13` sinyal kebetulan jatuh pada **Away Underdog** (`1.0/9 = 11.11% EffWR`, banyak tim tuan rumah menang tipis 1 gol Minggu malam), sedangkan **Home Underdog** menang **`3/3 = 100.00% EffWR` (`+2.23u`)** — padahal di `v1..v3` Away Underdog justru unggul `76.19%` vs Home `66.67%`. Pembalikan tajam Home/Away pada $n=12$ ini mengonfirmasi kontribusi besar varians realisasi sampel kecil di sekitar tingkat kemenangan sejati pasca-koreksi *Winner's Curse* ($\approx 62\%\text{–}65\%$).
+
+---
+
+#### Tabel 10.3.B — Evaluasi Objektif 7 Kandidat Guard Anti-Whipsaw pada `Rule #2 (V3_WK_E1)`
+
+| Kode Guard | Definisi Filter Tambahan pada `PRE_10M` | `v1..v3` (`1.452` WK) | `v4_forward_oos` (`534` WK) | **`ALL v1..v4` (`1.986` WK)** | Keputusan Metodologis (`quant-modeler`) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`BASELINE_RAW`** | Predikat kanonik `V3_WK_E1` murni | `33(30)` \| `73.33%` \| `+23.77%` (`+7.84u`) | `13(12)` \| `33.33%` \| `-28.04%` (`-3.65u`) | `46(42)` \| **`61.90%`** \| **`+9.13%`** (`+4.20u`, DD `5.21u`) | **PERTAHANKAN untuk audit DB `public.rule_evaluations`** (bebas *post-hoc snooping*). |
+| **`G0_NO_R3_CONFLICT`** | **Supresi Portofolio** saat konflik dengan `#3 V3_WK_E2` | `31(28)` \| **`75.00%`** \| **`+25.85%`** (`+8.01u`) | `12(11)` \| `36.36%` \| `-22.04%` (`-2.65u`) | `43(39)` \| **`64.10%`** \| **`+12.49%`** (`+5.37u`, DD `4.21u`) | **✅ WAJIB AKTIF di Level Portofolio Telegram** (mengeliminasi kerugian vig deterministik). |
+| **`G1_NO_SHIFT_REBOUND`** | Tolak `main_line_shift_pattern == 'shift_rebound_opposite'` | `28(25)` \| **`76.00%`** \| **`+25.80%`** (`+7.22u`) | `11(10)` \| **`40.00%`** \| **`-14.95%`** (`-1.65u`) | `39(35)` \| **`65.71%`** \| **`+14.31%`** (`+5.58u`, DD `3.21u`) | **⚠️ CATAT SEBAGAI ADVISORY CAUTION FLAG** (`shift_rebound_caution`), jangan ubah predikat kanonik sebelum `N_OOS` lebih besar. |
+| `G2_REQ_CUM_REC` | Wajib `movement_group_cum == 'receiving_drop'` ($\Delta_{\text{cum}} > 0$) | `29(26)` \| `73.08%` \| `+21.46%` (`+6.22u`) | `12(11)` \| `27.27%` \| `-37.62%` (`-4.52u`) | `41(37)` \| `59.46%` \| `+4.17%` (`+1.71u`, DD `6.08u`) | **❌ TOLAK (Merusak kedua era).** |
+| `G3_NO_SEG2_GIV` | Tolak semua `movement_group_1h_10m == 'giving_drop'` | `22(19)` \| `68.42%` \| `+12.95%` (`+2.85u`) | `8(7)` \| `21.43%` \| `-41.94%` (`-3.36u`) | `30(26)` \| `55.77%` \| `-1.68%` (`-0.51u`, DD `5.32u`) | **❌ TOLAK (Over-filtering; memangkas profit ke negatif).** |
+| `G4_REBOUND_LE_005` | Wajib $\Delta_{1\text{H}\to 10\text{M}, \text{pick}} \ge -0.05$ | `20(17)` \| `70.59%` \| `+14.62%` (`+2.93u`) | `10(9)` \| `33.33%` \| `-25.15%` (`-2.52u`) | `30(26)` \| `57.69%` \| `+1.37%` (`+0.41u`, DD `5.04u`) | **❌ TOLAK (Ambang sewenang-wenang, memangkas sampel >35%).** |
+| `G5_HOLD_OR_DROP` | Wajib $\Delta_{1\text{H}\to 10\text{M}, \text{pick}} \ge 0.00$ (tanpa rebound) | `17(15)` \| `73.33%` \| `+19.74%` (`+3.36u`) | `8(7)` \| `21.43%` \| `-41.94%` (`-3.36u`) | `25(22)` \| `56.82%` \| `0.00%` (`0.00u`, DD `4.32u`) | **❌ TOLAK (Menghapus seluruh profit gabungan).** |
+| `G6_NO_EQUAL_SYM` | Tolak `drop_rise_pattern_seg1 == 'equal_sym'` | `26(25)` \| `72.00%` \| `+21.21%` (`+5.51u`) | `11(10)` \| `25.00%` \| `-44.18%` (`-4.86u`) | `37(35)` \| `58.57%` \| `+1.77%` (`+0.65u`, DD `6.42u`) | **❌ TOLAK (Hipotesis keliru; `equal_sym` justru 78.6% di `V3_WK_E1`).** |
+
+> **Keputusan Kuantitatif Anti-Overfitting:** Kita **dilarang keras memodifikasi predikat kanonik `V3_WK_E1`** secara *post-hoc* setelah melihat `n=12` pada `v4_forward_oos`. Solusi arsitektural yang murni dan bebas bias adalah: (1) menyimpan evaluasi `V3_WK_E1` apa adanya di `public.rule_evaluations`, (2) menerapkan **`G0` (`OPPOSITE_SIDE_CONFLICT SUPPRESSION`)** secara otomatis di tingkat pengiriman Telegram (menaikkan performa efektif `V3_WK_E1` non-konflik menjadi **`64.10% EffWR` / `+12.49% ROI`**), dan (3) menyematkan *advisory caution* transparan pada kartu Telegram bila `main_line_shift_pattern == 'shift_rebound_opposite'` (`G1`) serta menampilkan angka historis gabungan `v1..v4` (`61.90%`, CI `[46.81%, 75.00%]`) secara jujur.
+
+---
+
+### 10.4 Matematika Agregasi Portofolio Multi-Rule: Deduplikasi, Konfluensi, & Teorema Supresi Konflik
+
+#### A. Pembuktian Aljabar Matriks Kompatibilitas $\binom{4}{2} = 6$ Pasangan Aturan & Himpunan Orde Tinggi
+
+Misalkan pada pertandingan $m$ dengan $C_{3\text{pt}}(m) = \text{True}$ dan $|L_{\text{ref}}| > \varepsilon$, himpunan aturan yang bernilai `True` adalah $\mathcal{T}(m) = \{r \in \{R_1, R_2, R_3, R_4\} \mid \mathcal{P}_r(m) = \text{True}\}$ dan himpunan sisi prediksinya adalah $S(m) = \{s_r(m) \mid r \in \mathcal{T}(m)\} \subseteq \{\text{'home'}, \text{'away'}\}$. Berdasarkan sifat partisi `classify_movement_group` dan invariansi $s_{\text{fav}}(L_{\text{ref}}) \ne s_{\text{und}}(L_{\text{ref}})$, berlaku teorema klasifikasi aljabar berikut:
+
+| Pasangan Aturan | Sisi Prediksi $(s_i, s_j)$ pada $L_{\text{ref}} \ne 0$ | Sifat Aljabar Eksak | Empiris Searah (`v1..v4`) | Empiris Konflik (`v1..v4`) | Hasil Empiris pada `dataset_prematch_alert_v4.json` |
+| :--- | :---: | :--- | :---: | :---: | :--- |
+| **$R_1$ (`V3_OVR_E5`) $\cap$ $R_3$ (`V3_WK_E2`)** | $\big(s_{\text{und}}, s_{\text{fav}}\big)$ | **MUSTAHIL BERIRISAN ($\emptyset$):** Segmen 2 tidak mungkin sekaligus `'receiving_drop'` dan `'giving_drop'`. | **`0`** | **`0`** | Identik $\emptyset$ (`0` pelanggaran). |
+| **$R_1$ (`V3_OVR_E5`) $\cap$ $R_2$ (`V3_WK_E1`)** | $\big(s_{\text{und}}, s_{\text{und}}\big)$ | **100% PASTI SEARAH (*Same-Side*):** Kedua aturan memilih $s_{\text{und}}(L_{\text{ref}})$; mustahil konflik (`0%`). Membutuhkan drop $\ge 0.12$ di Seg1 + $> 0.15$ lagi di Seg2 ($\Delta_{\text{cum}} > 0.27$). | `0` | **`0`** | Langka secara ekonomi (`0` kejadian). |
+| **$R_2$ (`V3_WK_E1`) $\cap$ $R_3$ (`V3_WK_E2`)** | $\big(s_{\text{und}}, s_{\text{fav}}\big)$ | **100% PASTI KONFLIK (*Opposite-Side*):** Karena $s_{\text{und}}(L_{\text{ref}}) \ne s_{\text{fav}}(L_{\text{ref}})$, setiap irisan pasti berlawanan arah (whipsaw `shift_rebound_opposite`). | **`0`** | **`3`** | `Katowice 0-1 Lech`, `Dandy Town 1-1 Somerset`, `Brito 2-0 Vinhais` (ketiganya rugi vig jika dipasang dua arah!). |
+| **$R_1$ (`V3_OVR_E5`) $\cap$ $R_4$ (`SNIPER`)** | $\big(s_{\text{und}}, \text{'home'}\big)$ | **Searah `'home'` jika $L_{\text{ref}} > +\varepsilon$**; teoretis konflik jika $L_{\text{ref}} < -\varepsilon$ hanya pada whipsaw ekstrem Seg1 Home drop masif lalu Seg2 Away drop $>0.15$ namun kumulatif Home masih net turun & Away net naik $>0.18$. | **`4`** | `0` | **`4W / 0L` (`100.00% EffWR`, `+2.85u`, `+71.25% ROI`)**: `Sai Kung`, `Palermo`, `Jablonec`, `Castanet`. |
+| **$R_2$ (`V3_WK_E1`) $\cap$ $R_4$ (`SNIPER`)** | $\big(s_{\text{und}}, \text{'home'}\big)$ | **Searah `'home'` jika $L_{\text{ref}} > +\varepsilon$**; teoretis konflik jika $L_{\text{ref}} < -\varepsilon$ pada pembalikan raksasa Seg2 oleh Home favorit. | **`2`** | `0` | **`2W / 0L` (`100.00% EffWR`, `+1.39u`, `+69.35% ROI`)**: `Charlton W`, `Nimes`. |
+| **$R_3$ (`V3_WK_E2`) $\cap$ $R_4$ (`SNIPER`)** | $\big(s_{\text{fav}}, \text{'home'}\big)$ | **Searah `'home'` jika $L_{\text{ref}} < -\varepsilon$** (Home Favorit); teoretis konflik jika $L_{\text{ref}} > +\varepsilon$. | `0` | `0` | Kompatibel searah untuk Home Favorit di akhir pekan. |
+
+- **Triplet & Kuadruplet ($|\mathcal{T}(m)| \ge 3$):** Kuadruplet $\{R_1, R_2, R_3, R_4\}$ dan triplet apa pun yang memuat $\{R_1, R_3\}$ **mustahil ($\emptyset$)** karena $R_1 \cap R_3 = \emptyset$. Triplet $\{R_1, R_2, R_4\}$ mungkin pada $L_{\text{ref}} > +\varepsilon$ (`weekend`) dan **100% searah `'home'`**. Triplet $\{R_2, R_3, R_4\}$ pasti memuat $R_2 \cap R_3$ sehingga $|S(m)| = 2$ dan otomatis disupresi oleh operator konflik umum!
+
+---
+
+#### B. Teorema Eliminasi Kerugian Vig Deterministik (*Opposite-Side Conflict Suppression*) & Operator Portofolio
+
+**Teorema 10.1 (*Guaranteed Vig-Loss Lock-In pada Opposite-Side Conflict*):**
+Misalkan pada pertandingan $m$ terpicu himpunan aturan dengan $|S(m)| = 2$ ($\text{'home'}$ sekaligus $\text{'away'}$). Karena seluruh aturan mengeksekusi taruhan pada garis referensi yang identik $L_{\text{ref}}$ di checkpoint `PRE_10M` dengan kuotasi $(O_{H,10\text{M}}, O_{A,10\text{M}})$, maka hasil settlement Asian Handicap kedua sisi selalu bersifat simetris berlawanan: $(\text{win}, \text{lose})$, $(\text{half\_win}, \text{half\_lose})$, $(\text{push}, \text{push})$, $(\text{half\_lose}, \text{half\_win})$, atau $(\text{lose}, \text{win})$. Oleh karena itu, jumlah PnL pemasangan 1 unit pada masing-masing sisi memenuhi persamaan eksak:
+$$\text{PnL}_{\text{pair}}(\omega_H) = \begin{cases} O_{H,10\text{M}} - 2, & \omega_H = \text{win} \\ \frac{1}{2}(O_{H,10\text{M}} - 2), & \omega_H = \text{half\_win} \\ 0, & \omega_H = \text{push} \\ \frac{1}{2}(O_{A,10\text{M}} - 2), & \omega_H = \text{half\_lose} \\ O_{A,10\text{M}} - 2, & \omega_H = \text{lose} \end{cases}$$
+Untuk setiap pasar standar Asian Handicap di sekitar main line dengan $O_{H,10\text{M}} < 2.00$ dan $O_{A,10\text{M}} < 2.00$, berlaku **$\text{PnL}_{\text{pair}} < 0$ secara deterministik 100% pada seluruh hasil non-push** (dan di bawah probabilitas adil no-vig $(p_H, p_A)$ berlaku $\mathbb{E}[\text{PnL}_{\text{pair}}] = -\frac{2 m_{10\text{M}}}{100 + m_{10\text{M}}} < 0$ untuk semua $m_{10\text{M}} > 0$). Verifikasi empiris pada ketiga kasus konflik di dataset (`Katowice vs Lech` $[1.79, 1.84] \to -0.16\text{u}$, `Dandy Town vs Somerset` $[1.79, 1.83] \to -0.17\text{u}$, `Brito vs Vinhais` $[1.77, 1.89] \to -0.23\text{u}$) menghasilkan kerugian pasti total **`-0.5600u`** tanpa peluang menang sepeser pun!
+
+**Operator Keputusan Portofolio Tingkat Pertandingan (`resolve_match_portfolio_decision`):**
+$$\mathcal{D}(m) = \begin{cases} \text{NO\_SIGNAL} \;(\text{DB: } 0,\; \text{Telegram: } 0), & |\mathcal{T}(m)| = 0 \\ \text{SINGLE\_SIGNAL} \;(\text{DB: } 1,\; \text{Telegram: } 1 \text{ pada } s^*), & |\mathcal{T}(m)| = 1 \\ \text{SAME\_SIDE\_CONFLUENCE} \;(\text{DB: } |\mathcal{T}(m)|,\; \text{Telegram: } 1 \text{ gabungan pada } s^*), & |\mathcal{T}(m)| \ge 2 \land |S(m)| = 1 \\ \text{OPPOSITE\_SIDE\_CONFLICT} \;(\text{DB: } |\mathcal{T}(m)| \text{ audit},\; \text{Telegram: } 0 \text{ disupresi}), & |\mathcal{T}(m)| \ge 2 \land |S(m)| = 2 \end{cases}$$
+
+**Identitas Akuntansi Eksak Lintas Mode Portofolio (`ALL v1..v4`):**
+Antara evaluasi baris DB mentah $P_0$ (`175` sinyal), deduplikasi searah tanpa supresi konflik $P_1$ (`169` taruhan), dan portofolio Telegram kanonik $P_2$ (`163` sinyal unik non-konflik) berlaku identitas eksak:
+$$N(P_0) = N(P_2) + N(\text{Confluence}) + 2\cdot N(\text{Conflict}) \implies 175 = 163 + 6 + 2(3)$$
+$$\text{Profit}(P_1) = \text{Profit}(P_2) + \text{Profit}(\text{Conflict}_{2\text{u}}) \implies +36.7860\text{u} = +37.3460\text{u} + (-0.5600\text{u})$$
+$$\text{Profit}(P_0) = \text{Profit}(P_2) + \text{Profit}(\text{Confluence}_{1\text{u}}) + \text{Profit}(\text{Conflict}_{2\text{u}}) \implies +41.0220\text{u} = +37.3460\text{u} + 4.2360\text{u} - 0.5600\text{u}$$
+
+---
+
+#### Tabel 10.4.A — Evaluasi Portofolio Tingkat Pertandingan (`P2` Kanonik vs `P0` Raw DB vs `P1` Tanpa Supresi Konflik)
+
+| Mode Portofolio / Sub-Tier & Split Era | Cakupan | $N (N_{\text{dec}})$ | `W/HW/P/HL/L` | **EffWR** | **95% Wilson CI** | **Profit (`u`)** | **ROI** | Avg `O_10m` | `Brier (Dec/All)` | **MaxDD (`u`)** |
+| :--- | :---: | :---: | :---: | ---: | :---: | ---: | ---: | :---: | :---: | ---: |
+| **`P2` Portofolio Telegram Kanonik** · `v1_in_sample` | `overall` | `31 (29)` | `20/3/2/0/6` | **74.14%** | `[56.07, 86.55]` | `+8.75u` | **+28.21%** | `1.688` | `0.2254 / 0.1941` | `2.00u` |
+| **`P2` Portofolio Telegram Kanonik** · `v2_oos_expansion` | `overall` | `44 (44)` | `32/2/0/0/10` | **75.00%** | `[60.56, 85.43]` | `+12.31u` | **+27.97%** | `1.667` | `0.2284 / 0.2204` | `3.00u` |
+| **`P2` Portofolio Telegram Kanonik** · `v3_prospective_oos` | `overall` | `50 (46)` | `35/2/4/2/7` | **78.26%** | `[64.43, 87.74]` | `+16.40u` | **+32.81%** | `1.678` | `0.2193 / 0.1886` | `2.00u` |
+| **`P2` Portofolio Telegram Kanonik** · *Baseline `v1..v3`* | `overall` | *`125 (119)`* | *`87/7/6/2/23`* | ***76.05%*** | *`[67.64, 82.83]`* | *`+37.46u`* | ***+29.97%*** | *`1.677`* | *`0.2242 / 0.2012`* | *`3.31u`* |
+| &nbsp;&nbsp;↳ `v1..v3` `weekend` / `normal_day` | `WK` / `ND` | `105(99)` / `20(20)` | — | `74.75%` / **`82.50%`** | — | `+29.15u` / `+8.31u` | `+27.76%` / **`+41.55%`** | `1.675` / `1.685` | — | `3.31u` / `1.09u` |
+| **`P2` Portofolio Telegram Kanonik** · **`v4_forward_oos`** | `overall` (`WK`) | **`38 (37)`** | `18/4/1/3/12` | **54.05%** | `[38.38, 68.96]` | **`-0.11u`** | **-0.29%** | `1.658` | `0.2463 / 0.2061` | `5.38u` |
+| **`P2` Portofolio Telegram Kanonik** · **`ALL v1..v4` (`2.593`)** | **`overall`** | **`163 (156)`** | `105/11/7/5/35` | **70.83%** | **`[63.27, 77.40]`** | **`+37.35u`** | **+22.91%** | `1.672` | `0.2292 / 0.2023` | **`5.38u`** |
+| **`P2` Portofolio Telegram Kanonik** · **`ALL v1..v4`** | **`weekend`** | **`143 (136)`** | `89/10/7/5/32` | **69.12%** | `[60.92, 76.27]` | **`+29.04u`** | **+20.31%** | `1.670` | `0.2315 / 0.2018` | `5.38u` |
+| **`P2` Portofolio Telegram Kanonik** · **`ALL v1..v4`** | **`normal_day`** | **`20 (20)`** | `16/1/0/0/3` | **82.50%** | **`[61.14, 93.39]`** | **`+8.31u`** | **+41.55%** | `1.685` | `0.2143 / 0.2058` | **`1.09u`** |
+| &nbsp;&nbsp;↳ Dekomposisi `P2` (`ALL`): `Single ⭐ UTAMA` (`#1/#2/#3`) | `overall` | `130 (124)` | `79/10/6/4/31` | **67.74%** | `[59.09, 75.33]` | `+22.68u` | **+17.45%** | `1.661` | `0.2325 / 0.2028` | `5.21u` |
+| &nbsp;&nbsp;↳ Dekomposisi `P2` (`ALL`): `Single 🔥 SNIPER` (`#4`) | `overall` | `27 (26)` | `20/1/1/1/4` | **78.85%** | `[60.02, 90.25]` | `+10.43u` | **+38.62%** | `1.718` | `0.2214 / 0.2011` | `1.09u` |
+| &nbsp;&nbsp;↳ Dekomposisi `P2` (`ALL`): **`✨ Same-Side Confluence`** | `overall` | **`6 (6)`** | **`6/0/0/0/0`** | **100.00%** | **`[60.97, 100.0]`** | **`+4.24u`** | **+70.60%** | `1.706` | `0.1975 / 0.1975` | **`0.00u`** |
+| *Pembanding `P1` (Tanpa Supresi Konflik)* · `ALL v1..v4` | `overall` | `169 (162)` | `108/11/7/5/38` | `70.06%` | `[62.61, 76.58]` | `+36.79u` | `+21.77%` | `1.677` | `0.2300 / 0.2040` | `5.61u` |
+| *Pembanding `P0` (Baris Evaluasi DB Murni)* · `ALL v1..v4` | `overall` | `175 (168)` | `114/11/7/5/38` | `71.13%` | `[63.87, 77.45]` | `+41.02u` | `+23.44%` | `1.678` | `0.2287 / 0.2037` | `5.61u` |
+
+---
+
+#### Tabel 10.4.B — Audit Volume Sinyal Harian Lintas 9 Tanggal Kalender WIB (`N = 2.593`)
+
+| Tanggal WIB (`Hari`) | Rezim `day_type` | Total Laga (`Comp 3-Pt`) | `#1 OVR_E5` | `#2 WK_E1` | `#3 WK_E2` | `#4 SNIPER` | Baris DB (`P0`) | Merge Konfluensi | Supresi Konflik | **Alert Telegram (`P2`)** | Rasio Alert/Laga |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | ---: |
+| `2026-11-22` (Minggu) | `weekend` (`738`) | `738 (729)` | `14` | `14` | `17` | `11` | `56` | `3` | `1` | **`51`** | `6.91%` |
+| `2026-11-23` (Senin)* | `WK 132` + `ND 88` | `220 (216)` | `2` | `2` | `3` | `1` | `8` | `0` | `0` | **`8`** | `3.64%` |
+| `2026-11-24` (Selasa) | `normal_day` (`166`) | `166 (158)` | `2` | `0` | `0` | `2` | `4` | `0` | `0` | **`4`** | `2.41%` |
+| `2026-11-25` (Rabu) | `normal_day` (`136`) | `136 (133)` | `2` | `0` | `0` | `3` | `5` | `0` | `0` | **`5`** | `3.68%` |
+| `2026-11-26` (Kamis) | `normal_day` (`155`) | `155 (149)` | `4` | `0` | `0` | `3` | `7` | `0` | `0` | **`7`** | `4.52%` |
+| `2026-11-27` (Jumat)* | `ND 62` + `WK 134` | `196 (192)` | `5` | `5` | `3` | `6` | `19` | `1` | `0` | **`18`** | `9.18%` |
+| `2026-11-28` (Sabtu) | `weekend` (`194`) | `194 (192)` | `3` | `4` | `6` | `1` | `14` | `0` | `1` | **`12`** | `6.19%` |
+| `2026-11-29` (Minggu) | `weekend` (`700`) | `700 (694)` | `14` | `18` | `16` | `5` | `53` | `2` | `1` | **`49`** | `7.00%` |
+| `2026-11-30` (Senin pagi)* | `weekend` (`88`, `<=06:30`) | `88 (87)` | `2` | `3` | `3` | `1` | `9` | `0` | `0` | **`9`** | `10.23%` |
+| **Total 9 Tanggal WIB** | `WK 1.986` / `ND 607` | **`2.593 (2.550)`** | **`48`** | **`46`** | **`48`** | **`33`** | **`175`** | **`6`** | **`3`** | **`163`** | **`6.29%`** |
+
+*(Keterangan: pada hari kerja penuh Selasa–Kamis rata-rata terkirim **`5,33` alert/hari** [`3,5%` populasi]; pada Jumat/Sabtu **`12–18` alert/hari** [`6,2%–9,2%`]; dan pada puncak jadwal global Minggu penuh **`49–51` alert/hari** [`~7,0%` dari `700+` laga].)*
+
+---
+
+### 10.5 Rumusan Deterministik Badge Keyakinan, Urutan Prioritas *Tie-Break*, & Indikator Kejujuran Statistik Kartu Pesan Telegram
+
+Untuk menjamin kartu pesan Telegram informatif, 100% deterministik, dan **bebas dari klaim kepastian palsu (*zero false-certainty claim*)**, setiap keputusan `SINGLE_SIGNAL` maupun `SAME_SIDE_CONFLUENCE` dipetakan menggunakan aturan berikut:
+
+1. **Urutan Prioritas Kanonik (*Deterministic Primary-Rule Tie-Break*):**
+   $$\text{RULE\_PRIORITY\_ORDER} = \big(\text{'V3\_OVR\_E5'},\; \text{'V3\_WK\_E2'},\; \text{'V3\_WK\_E1'},\; \text{'SNIPER\_TB02\_TB01'}\big)$$
+   Dasar kuantitatif pengurutan:
+   - `V3_OVR_E5` ditempatkan pertama karena konsisten positif di `4/4` era (`N = 48` decided, `70.83% EffWR`, `+21.17% ROI`, MaxDD terendah di kelas utama `2.00u`).
+   - `V3_WK_E2` kedua karena memiliki sampel decided penuh `N = 46`, `71.74% EffWR` (`LCB 95%` tertinggi di kelas utama `57.45%`), dan `+24.99% ROI` (termasuk `+16.28%` di `v4_forward_oos`).
+   - `V3_WK_E1` ketiga karena meski berstatus `EXPLORATORY_GRID_RANGE` satu-variabel, rata-rata gabungan `v1..v4` telah melandai ke `61.90%` (`+9.13% ROI`) pasca-drawdown `v4`.
+   - `SNIPER_TB02_TB01` keempat sebagai klaster spesial berlabel eksperimental wajib (`N_dec = 32`, `v4 OOS N = 3`).
+
+2. **Pemetaan Deterministik `tier_badge` & Metrik Referensi Jujur (`ALL v1..v4`, $N = 2.593$):**
+   | Kondisi Himpunan Terpicu $\mathcal{T}(m)$ (Non-Konflik) | `tier_badge` pada Header Telegram | `historical_eff_wr` (`v1..v4` \| `v1..v3`) | **`wilson_95_ci` (`v1..v4`)** | **Estimasi Konservatif (`LCB 95%`)** | `experimental_warning` |
+   | :--- | :--- | :---: | :---: | :---: | :--- |
+   | $|\mathcal{T}(m)| \ge 2$ (*Same-Side Confluence*) | `✨ DOUBLE CONFLUENCE ({R_a + R_b})` | `100.00%` \| `100.00%` (`6/6`) | **`[60.97%, 100.00%]`** | **`60.97%`** | **`True`** *(wajib cantumkan `N=6` & tag eksperimental bila memuat `#4`)* |
+   | $\mathcal{T}(m) = \{\text{SNIPER\_TB02\_TB01}\}$ | `🔥 SNIPER >=80% [EXPERIMENTAL - LOW SAMPLE]` | `82.81%` \| `84.48%` (`32` dec) | **`[66.45%, 92.14%]`** | **`66.45%`** | **`True`** *(wajib baris `⚠️ [EXPERIMENTAL - LOW SAMPLE]`)* |
+   | $\mathcal{T}(m) = \{\text{V3\_OVR\_E5}\}$ & $\Delta_{1\text{H}\to 10\text{M}} > 0.20 + \varepsilon$ | `⭐ UTAMA [SUPER DROP >0.20]` | `82.50%` \| `80.56%` (`20` dec, Sub) <br> *(Induk `V3_OVR_E5`: `70.83%`, `48` dec)* | **`[61.14%, 93.39%]`** *(Sub)* <br> `[56.82%, 81.76%]` *(Induk)* | **`56.82%–61.14%`** | `False` *(tampilkan sampel `n=20` sub / `n=48` induk)* |
+   | $\mathcal{T}(m) = \{\text{V3\_OVR\_E5}\}$ & $\Delta_{1\text{H}\to 10\text{M}} \le 0.20 + \varepsilon$ | `⭐ UTAMA` | `70.83%` \| `75.00%` (`48` dec) | **`[56.82%, 81.76%]`** | **`56.82%`** | `False` |
+   | $\mathcal{T}(m) = \{\text{V3\_WK\_E2}\}$ | `⭐ UTAMA` | `71.74%` \| `73.53%` (`46` dec) | **`[57.45%, 82.68%]`** | **`57.45%`** | `False` |
+   | $\mathcal{T}(m) = \{\text{V3\_WK\_E1}\}$ | `⭐ UTAMA` | `61.90%` \| `73.33%` (`42` dec; non-konflik `64.10%`) | **`[46.81%, 75.00%]`** | **`46.81%`** | `False` *(sertakan catatan varians OOS secara jujur)* |
+
+3. **Daftar Deterministik `active_guardrails_passed` & `advisory_cautions` per Pertandingan:**
+   - `active_guardrails_passed`: himpunan cek biner yang terverifikasi lulus saat `PRE_10M`, meliputi `COMPARABLE_3PT_APPLE_TO_APPLE`, `NON_DNB_NON_BOTH_DROP_ISOLATION`, `NO_OPPOSITE_SIDE_CONFLICT`, `LIQUIDITY_EVENTS_GE_200` (jika `events_count >= 200`), `CLEAR_OF_NORMAL_DAY_GIVING_AWAY_ANTI_SIGNAL`, `ASYMMETRIC_MOVEMENT_NOT_EQUAL_SYM`, dan `NO_MAIN_LINE_WHIPSAW_REBOUND`.
+   - `advisory_cautions`: peringatan kontekstual non-pemblokir yang ditampilkan jujur bila relevan, khususnya:
+     - `SHIFT_REBOUND_WHIPSAW_CAUTION` apabila `main_line_shift_pattern == 'shift_rebound_opposite'` (tanpa konflik `#3`),
+     - `BALANCED_MARKET_FLAT_VIG_CAUTION` apabila `pre_10m_main_balance_label == 'balanced'` namun $\Delta m_{\text{cum}} \ge -0.50 - \varepsilon$,
+     - `EQUAL_SYM_TRIGGER_SEGMENT` apabila segmen pemicu (mis. pada `#2` atau `#3`) memiliki $|A_\tau| \le 0.01 + \varepsilon$.
+
+---
+
+### 10.6 Ringkasan Mandat Pengujian Stres untuk Tahap 3 (`backtester-qa`) & Kontrak Tahap 4 (`python-programmer`)
+
+1. **Verifikasi Paritas & Integritas Offline (`backtester-qa`):**
+   - Validasi ulang seluruh angka pada `pipeline_state/quant_alert_v4_results.json` langsung terhadap `pipeline_state/dataset_prematch_alert_v4.json` (`0` query Supabase), termasuk identitas akuntansi $P_0 \leftrightarrow P_1 \leftrightarrow P_2$ dan teorema kerugian vig deterministik pada ketiga kasus konflik.
+2. **Uji *Edge Cases* & Ketahanan Numerik IEEE-754 (`backtester-qa`):**
+   - Uji titik batas presisi (`delta_drop` tepat `0.12`, `0.15`, `0.18`, `0.20`; `asymmetry_diff` tepat `0.01`; `margin_delta_pp` tepat `-0.50`; `L_ref = 0.00` DNB; `'both_drop'`; snapshot `PRE_1H` hilang/parsial; `PRE_30M` hilang namun 3-titik utuh; batas waktu WIB Jumat `12:00:00` & Senin `12:00:00`; serta simulasi kegagalan jaringan HTTP Telegram agar tidak membatalkan penyimpanan DB).
+3. **Kontrak Implementasi Modular (`python-programmer`):**
+   - Evaluasi wajib memakai satu pemanggilan tunggal `deduplicate_snapshot_rows` $\to$ `build_trajectory_match_record` pada saat `PRE_10M` tersimpan, menyimpan setiap aturan terpicu ke `public.rule_evaluations` (`line_at_trigger = ref_handicap_line` perspektif Home), menjalankan operator `CONFLUENCE MERGE` + `CONFLICT SUPPRESS` untuk mengirim maksimal **1 pesan Telegram per pertandingan**, dan melakukan *silent settlement* di `FTSettlementWorker` khusus `score_source == 'external_api'` tanpa mengirim pesan Telegram kedua.

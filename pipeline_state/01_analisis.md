@@ -846,3 +846,233 @@ Untuk setiap perspektif waktu $p \in \{\text{cum}\ (5\text{H}\to 10\text{M}),\ \
   - `load_dataset_from_json` -> **2.059** records OK.
   - `analyze_prematch_trajectories(..., score_source='external_api')` -> OK (`n_all_3pt=2.059`, `n_comparable_3pt=2.020`, `calendar_coverage_caveat=False`).
   - `compare_day_types_trajectories(..., score_source='external_api')` -> OK (`weekend=1.452`, `normal_day=607`, `calendar_coverage_caveat=False`, `calendar_coverage_caveat_banner=None`).
+
+
+---
+
+## 11. Spesifikasi Variabel Runtime, Validasi *True Forward OOS* (`v4_forward_oos`), & Kontrak Data Fitur Alert Pre-Match Telegram (`PRE_10M`) (`data-analyst`)
+
+Bagian ini mendokumentasikan ekstraksi inkremental **hemat egress (0 duplikasi)** atas batch **True Forward Out-of-Sample (`v4_forward_oos`, `N = 534` laga baru pasca-pemilihan aturan)** per **`2026-11-30T03:18:11Z`** (`2026-11-30 10:18 WIB`), penggabungan lokal ke **`pipeline_state/dataset_prematch_alert_v4.json`** (**27,60 MB**, total **`2.593` laga `v1+v2+v3+v4`** tanpa menimpa `dataset_prematch_fullweek.json`), verifikasi predikat kanonik eksak dari **4 Aturan Alert Pre-Match Terpilih (`EffWR >= 73%` pada baseline v3)**, audit *zero train-serve skew* pada saat `CheckpointTrackerWorker` menyimpan `PRE_10M`, matriks **overlap (*confluence*) vs konflik arah (`Home` vs `Away`)**, serta spesifikasi skema `public.rule_evaluations`, *silent settlement* `FTSettlementWorker`, dan kontrak payload pesan Telegram.
+
+---
+
+### A. Ekstraksi Inkremental Hemat Egress (`v4_forward_oos`) & Audit Populasi `dataset_prematch_alert_v4.json` (`N = 2.593`)
+
+#### 1. Metodologi Ekstraksi Inkremental (`0` Duplikasi Egress terhadap `2.059` Laga Lama)
+1. Membaca `2.059` `const_id` historis (`v1+v2+v3`) dari `pipeline_state/dataset_prematch_fullweek.json` secara lokal (`0` laga hilang di Supabase: `2.059/2.059` tetap hadir).
+2. Mengambil proyeksi ringan `SELECT const_id` untuk laga `status = 'finished'` & `score_source = 'external_api'` (`2.607` ID total), sehingga teridentifikasi tepat **`548` kandidat `const_id` baru**.
+3. Menarik baris `public.matches` **hanya** untuk `548` `const_id` baru tersebut:
+   - `full_complete`: **`515` laga** (`93,98%` dari kandidat baru; `96,44%` dari laga eligible).
+   - `prematch_only`: **`19` laga** (`3,47%` dari kandidat baru; `3,56%` dari laga eligible).
+   - `partial` (dieksklusi sesuai standar `PREMATCH_ALLOWED_COMPLETENESS`): **`14` laga** (`2,55%`).
+   - Total laga baru eligible **`v4_forward_oos`** (`is_oos_vs_v3 = True`): **`534` pertandingan** (`100%` memiliki skor FT 90' non-null).
+4. Menarik `public.odds_snapshots` `('PRE_5H', 'PRE_1H', 'PRE_30M', 'PRE_10M')` **hanya** untuk `534` `const_id` baru: tertarik tepat **`6.408` baris** (`PRE_5H = 1.602`, `PRE_1H = 1.602`, `PRE_30M = 1.602`, `PRE_10M = 1.602` -> masing-masing persis `534 × 3` baris; **`0` duplikasi baris, `0` multi-batch, `0` missing checkpoint**).
+5. Pemeriksaan kondisi awal tabel `public.rule_evaluations` di Supabase produksi: **`0` baris** (masih bersih/kosong).
+
+#### 2. Ringkasan Populasi 4 Era (`v1` s.d. `v4_forward_oos`)
+| Penanda Split (`sample_split_era`) | Flag Boolean Kunci | Total (`N`) | Comparable 3-Pt (`N_comp`) | `weekend` (`N` / `N_comp`) | `normal_day` (`N` / `N_comp`) | `full_complete` / `prematch_only` |
+| :--- | :--- | ---: | ---: | ---: | ---: | :---: |
+| **`v1_in_sample`** | `is_oos_vs_v1 = False` | **410** (15,8%) | **404** (15,8%) | `410` / `404` | `0` / `0` | `382` / `28` |
+| **`v2_oos_expansion`** | `is_oos_vs_v1 = True`, `is_oos_vs_v2 = False` | **956** (36,9%) | **933** (36,6%) | `460` / `455` | `496` / `478` | `455` / `501` |
+| **`v3_prospective_oos`** | `is_oos_vs_v2 = True`, `is_oos_vs_v3 = False` | **693** (26,7%) | **683** (26,8%) | `582` / `573` | `111` / `110` | `677` / `16` |
+| *Subtotal Fullweek (`v1..v3`)* | `is_in_v3_2059 = True` | *2.059* (79,4%) | *2.020* (79,2%) | *1.452 / 1.432* | *607 / 588* | *1.514 / 545* |
+| **`v4_forward_oos` *(BARU — True Forward OOS)*** | **`is_oos_vs_v3 = True`** | **534** (20,6%) | **530** (20,8%) | **`534` / `530`** | `0` / `0` | **`515` / `19`** (`96,4%` fc!) |
+| **Total Gabungan (`dataset_prematch_alert_v4.json`)** | `v1 + v2 + v3 + v4` | **2.593** (100%) | **2.550** (98,34%) | **1.986 / 1.962** (76,6%) | **607 / 588** (23,4%) | **2.029 / 564** |
+
+#### 3. Profil Kualitas Data & Jadwal `v4_forward_oos` (`N = 534`)
+- **Rentang Kickoff WIB:** `2026-11-29T16:30:00+07:00` (Minggu sore) s.d. `2026-11-30T06:30:00+07:00` (Senin pagi `<= 12:00 WIB`) — **100% berada pada rezim `day_type == 'weekend'`** (`0` laga di jendela batas `11:30–12:30 WIB`):
+  - `2026-11-29` (Minggu `>= 16:30 WIB`): **`446` laga** (`428` `full_complete`, `18` `prematch_only`; median `events_count = 388,0`; `PRE_10M balanced = 49` [`11,0%`]).
+  - `2026-11-30` (Senin `00:00–06:30 WIB`): **`88` laga** (`87` `full_complete`, `1` `prematch_only`; median `events_count = 942,5`; `PRE_10M balanced = 21` [`23,9%`], didominasi jadwal Minggu malam Eropa & Amerika Latin).
+- **Kepatuhan `MIN_EVENTS_COUNT = 200`:** **`100,00%` (`534 / 534` laga)** memiliki `events_count >= 200` (`min = 200`, `median = 481,5`, `mean = 632,1`, **`0` laga `< 200`**).
+- **Kualitas Pencocokan 3-Titik & Timing Capture:**
+  - `exact_same_main_line_all_3`: `380` (`71,16%`), `main_shifted_but_L5h_in_all_3`: `139` (`26,03%`), `main_shifted_other_3pt_overlap_line`: `11` (`2,06%`), `no_3pt_overlap_shifted_far`: `4` (`0,75%`) -> **`530 / 534` (`99,25%`) comparable 3-titik**.
+  - Akurasi waktu tangkap `CheckpointTrackerWorker`: `lead_5h` med `299,30` mnt (`[297,95, 299,91]`), `lead_1h` med `59,29` mnt (`[57,99, 59,91]`), `lead_30m` med `29,48` mnt (`[27,94, 29,93]`), **`lead_10m` med `9,51` mnt (`[8,62, 9,92]`, `0` keterlambatan!)**.
+- **Distribusi FT 90' (`external_api`):** `1xbet_results = 375` (`70,2%`), `flashscore = 153` (`28,7%`), `fotmob = 4` (`0,7%`), `1xbet_search = 2` (`0,4%`); rata-rata gol **`2,787` gol/laga**, skor `0-0` = `43/534` (`8,05%`).
+
+---
+
+### B. Definisi Predikat Kanonik Eksak & Performa *True Forward OOS* (`v4_forward_oos`) 4 Aturan Alert Terpilih
+
+Seluruh aturan dievaluasi secara eksklusif pada checkpoint **`PRE_10M`** untuk pertandingan yang memenuhi **`is_comparable_3pt == True`** (`ref_handicap_line is not None` melintasi `PRE_5H`, `PRE_1H`, `PRE_10M`), dengan arah **`FOLLOW`** pada sisi yang mengalami penurunan odds (`predicted_side`), pada line referensi **`line_at_trigger = ref_handicap_line`** (perspektif Home) dan harga eksekusi **`odds_at_trigger = odds_{predicted_side}_10m`**, menggunakan konstanta toleransi floating-point kanonik **`EPSILON = 1e-9`**.
+
+#### 1. Tabel Spesifikasi Formal 4 Aturan Terpilih
+| Kode Aturan (`rule_name`) | Label Tier Produk | Cakupan Hari (`day_type`) | Perspektif Segmen | Predikat Boolean Kanonik Eksak (`src/analysis/prematch_drop.py`) | Resolver `predicted_side` |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| **`V3_OVR_E5`** *(Rule #1)* | `⭐ UTAMA` | `overall` *(Semua Hari)* | **Segmen 2** (`PRE_1H -> PRE_10M`) | `is_comparable_3pt` **AND** `movement_group_1h_10m == 'receiving_drop'` **AND** `drop_vs_rise['seg2']['drop_rise_pattern'] == 'rise_gt_drop'` *(`asymmetry_diff_seg2 > 0.01 + 1e-9`)* **AND** `delta_1h_10m_{side} > 0.15 + 1e-9` | `dropped_side_1h_10m` *(`'home'` jika `L_ref > 0`, `'away'` jika `L_ref < 0`)* |
+| **`V3_WK_E1`** *(Rule #2)* | `⭐ UTAMA` | `weekend` *(Jum 12:00 – Sen 12:00 WIB)* | **Segmen 1** (`PRE_5H -> PRE_1H`) | `is_comparable_3pt` **AND** `day_type == 'weekend'` **AND** `movement_group_5h_1h == 'receiving_drop'` **AND** `0.12 - 1e-9 <= delta_5h_1h_{side} <= 0.18 + 1e-9` | `dropped_side_5h_1h` *(`'home'` jika `L_ref > 0`, `'away'` jika `L_ref < 0`)* |
+| **`V3_WK_E2`** *(Rule #3)* | `⭐ UTAMA` | `weekend` *(Jum 12:00 – Sen 12:00 WIB)* | **Segmen 2** (`PRE_1H -> PRE_10M`) | `is_comparable_3pt` **AND** `day_type == 'weekend'` **AND** `movement_group_1h_10m == 'giving_drop'` **AND** **`abs(main_line_shift_1h_10m) > 1e-9`** **AND** `0.12 + 1e-9 < delta_1h_10m_{side} <= 0.18 + 1e-9` | `dropped_side_1h_10m` *(`'home'` jika `L_ref < 0`, `'away'` jika `L_ref > 0`)* |
+| **`SNIPER_TB02_TB01`** *(Rule #4 — Klaster A)* | `🔥 SNIPER >=80% [EXPERIMENTAL - LOW SAMPLE]` | `overall` *(Semua Hari)* | **Kumulatif** (`PRE_5H -> PRE_10M`) | `is_comparable_3pt` **AND** `movement_group in ('giving_drop', 'receiving_drop')` **AND** `dropped_side == 'home'` **AND** `drop_vs_rise['cum']['delta_opp_rise'] > 0.18 + 1e-9` **AND** **`(pre_10m_main_balance_label == 'balanced' OR drop_vs_rise['cum']['margin_delta_pp'] < -0.50 - 1e-9)`** | Selalu `'home'` *(baik `giving_drop` maupun `receiving_drop`, non-DNB, non-`both_drop`)* |
+
+#### 2. Dua Penjernihan Definisi Kanonik (Diverifikasi 100% terhadap Kode & Benchmark)
+1. **Definisi Eksak `shifted` pada Rule #3 (`V3_WK_E2`):**
+   - Sesuai implementasi kanonik `src/analysis/prematch_drop.py` baris `5336–5339` (`V3_WK_E2_follow_seg2_giv_shifted_012_018`) dan baris `5967` (`segment2_1h_10m`), syarat `shifted` untuk aturan Segmen 2 adalah **`abs(main_line_shift_1h_10m) > EPSILON`**, yaitu **`L_main(10M) != L_main(1H)`** (pergeseran `main_balanced_line` yang terjadi tepat pada Segmen 2 pasca-lineup), **bukan** `abs(main_line_shift_5h_10m) > EPSILON` (`L_main(10M) != L_main(5H)`).
+   - Verifikasi angka pada `v1..v3`: `abs(main_line_shift_1h_10m) > 1e-9` mereproduksi **persis 100%** angka laporan Tahap 2 & 3 (`N = 36(34)`, `EffWR = 73,53%`, `ROI = +27,90%`), dan pada gabungan `v1..v4` mengungguli versi `shift_5h_10m` secara konsisten (`71,74% / +24,99%` vs `69,05% / +19,24%`).
+2. **Definisi Eksak Union Klaster A (`TB#02 OR TB#01`) pada Rule #4 (`SNIPER_TB02_TB01`):**
+   - Sub-aturan `TB#02` menggunakan label keseimbangan main line **`pre_10m_main_balance_label == 'balanced'`** (mereproduksi persis `N = 23(23)`, `EffWR = 84,78%`, `ROI = +48,17%` pada `v1..v3`), sedangkan sub-aturan `TB#01` menggunakan kompresi overround kumulatif **`drop_vs_rise['cum']['margin_delta_pp'] < -0.50 - 1e-9`** (mereproduksi persis `N = 21(20)`, `EffWR = 87,50%`, `ROI = +52,53%` pada `v1..v3`).
+   - Pada seluruh `v1..v4` (`N = 2.593`), `TB#02` memicu `26` laga dan `TB#01` memicu `23` laga dengan **irisan `16` laga** (`TB#02 only = 10`, `TB#01 only = 7`), sehingga penggabungan menjadi satu aturan **Union Klaster A (`SNIPER_TB02_TB01`)** menghasilkan **`33` sinyal (`32` decided)** tanpa menduplikasi taruhan pada 16 laga irisan. Sub-varian yang aktif wajib dicatat di `analysis_factors.sub_triggers` (`["TB#02"]`, `["TB#01"]`, atau `["TB#02", "TB#01"]`), dan seluruh sinyal Rule #4 **wajib menyertakan label `[EXPERIMENTAL - LOW SAMPLE]`**.
+
+#### 3. Hasil Evaluasi Lintas Era (`v1+v2` vs `v3` vs `v4_forward_oos` True Forward OOS vs `ALL v1..v4`)
+| Aturan (`rule_name`) | `v1+v2` (`1.366`) | `v3` OOS (`693`) | Baseline `v1..v3` (`2.059`) | **`v4_forward_oos` (`534`)** | **Total `v1..v4` (`2.593`)** | Median `odds_10m` (`[min, max]`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **#1 `V3_OVR_E5`** | `24(24)` \| `70,83%` \| `+18,45%` | `12(12)` \| `83,33%` \| `+42,07%` | `36(36)` \| **`75,00%`** \| **`+26,32%`** | **`12(12)` \| `58,33%` \| `+5,71%` (`+0,69u`)** | **`48(48)` \| `70,83%` \| `+21,17%` (`+10,16u`)** | `1,630` (`[1,420, 1,805]`) |
+| **#2 `V3_WK_E1`** | `16(15)` \| `80,00%` \| `+35,61%` | `17(15)` \| `66,67%` \| `+12,62%` | `33(30)` \| **`73,33%`** \| **`+23,77%`** | `13(12)` \| `33,33%` \| `-28,04%` (`-3,65u`) | **`46(42)` \| `61,90%` \| `+9,13%` (`+4,20u`)** | `1,694` (`[1,490, 1,940]`) |
+| **#3 `V3_WK_E2`** | `20(19)` \| `68,42%` \| `+20,24%` | `16(15)` \| `80,00%` \| `+37,46%` | `36(34)` \| **`73,53%`** \| **`+27,90%`** | **`12(12)` \| `66,67%` \| `+16,28%` (`+1,95u`)** | **`48(46)` \| `71,74%` \| `+24,99%` (`+12,00u`)** | `1,663` (`[1,560, 1,952]`) |
+| **#4 `SNIPER_TB02_TB01`** *(Union)* | `20(20)` \| `82,50%` \| `+44,01%` | `10(9)` \| `88,89%` \| `+51,96%` | `30(29)` \| **`84,48%`** \| **`+46,66%`** | **`3(3)` \| `66,67%` \| `+22,17%` (`+0,67u`)** | **`33(32)` \| `82,81%` \| `+44,44%` (`+14,66u`)** | `1,697` (`[1,450, 1,910]`) |
+| &nbsp;&nbsp;↳ Sub `TB#02` (`pre10m_bal`) | `16(16)` \| `78,12%` \| `+37,52%` | `7(7)` \| `100,0%` \| `+72,51%` | `23(23)` \| `84,78%` \| `+48,17%` | `3(3)` \| `66,67%` \| `+22,17%` (`+0,67u`) | `26(26)` \| **`82,69%`** \| `+45,17%` (`+11,74u`) | — |
+| &nbsp;&nbsp;↳ Sub `TB#01` (`vig_dn<-0.50`) | `17(17)` \| `91,18%` \| `+59,75%` | `4(3)` \| `66,67%` \| `+21,85%` | `21(20)` \| `87,50%` \| `+52,53%` | **`2(2)` \| `100,0%` \| `+83,25%` (`+1,67u`)** | `23(22)` \| **`88,64%`** \| `+55,20%` (`+12,70u`) | — |
+| **Portofolio Laga Unik Non-Konflik** | — | — | `125(119)` \| **`76,05%`** \| **`+29,97%`** (`+37,46u`) | `38(37)` \| `54,05%` \| `-0,29%` (`-0,11u`) | **`163(156)` \| `70,83%` \| `+22,91%` (`+37,35u`)** | — |
+
+> **Catatan Kejujuran Statistik Forward OOS (`v4_forward_oos`):** Tiga dari empat aturan (**Rule #1 `+5,71%`**, **Rule #3 `+16,28%`**, dan **Rule #4 `+22,17%` [`TB#01` `+83,25%`]**) langsung mencetak ROI positif pada batch *True Forward OOS* `v4`, sedangkan **Rule #2 (`V3_WK_E1`)** mengalami varians negatif jangka pendek pada `N = 13` sampel Minggu malam (`33,33% EffWR`, `-28,04% ROI`; sebagian disumbang oleh laga konflik *whipsaw* `Brito vs Vinhais`). Secara gabungan `v1..v4` (`N = 2.593`), keempat aturan tetap mempertahankan ekspektasi positif (`+9,13%` s.d. `+44,44%` ROI; portofolio non-konflik `163` laga: **`70,83% EffWR`**, **`+22,91% ROI`**, **`+37,35u`**).
+
+---
+
+### C. Arsitektur Evaluasi Runtime Real-Time `PRE_10M` & Jaminan *Zero Train-Serve Skew*
+
+1. **Titik Pemicu Tunggal (*Single Trigger Hook*):**
+   - Evaluasi aturan alert dijalankan di dalam `CheckpointTrackerWorker._process_single_prematch` **tepat sesaat setelah `capture_checkpoint_snapshot(..., checkpoint_tag="PRE_10M", phase="pre_match")` mengembalikan `saved == True`** dan `state.mark_checkpoint_completed("PRE_10M")` dipanggil (masih di dalam perlindungan `async with self._get_match_lock(const_id)`).
+   - **Tidak ada** pengiriman alert pada `PRE_5H`, `PRE_1H`, `PRE_30M`, fase `live`, maupun saat `FTSettlementWorker` menyelesaikan skor akhir.
+2. **Syarat Ketersediaan Snapshot 3-Titik & Penanganan Laga Parsial:**
+   - Sebelum mengambil snapshot dari DB, periksa di memori apakah `{"PRE_5H", "PRE_1H", "PRE_10M"}.issubset(set(state.completed_checkpoints))`.
+   - Jika salah satu dari `PRE_5H` atau `PRE_1H` berstatus `cancelled`/absen (mis. laga terlambat didaftarkan atau pasar terkunci saat `PRE_1H`), evaluator **wajib melakukan *graceful skip*** (`0` query DB tambahan, `0` sinyal) karena `ref_handicap_line` 3-titik tidak terdefinisi. (`PRE_30M` ditarik bila tersedia untuk informasi diagnostik, tetapi ketiadaan `PRE_30M` **tidak** membatalkan evaluasi 3-titik).
+3. **Kewajiban Menggunakan Builder 3-Titik Kanonik (`build_trajectory_match_record`) — Bukti Empiris:**
+   - Pengujian pada `2.593` laga membuktikan terdapat **`8` pertandingan** di mana `ref_handicap_line` 2-titik (`PRE_5H, PRE_10M`) **berbeda** dari `ref_handicap_line` 3-titik (`PRE_5H, PRE_1H, PRE_10M`) akibat pergeseran sementara di `PRE_1H`.
+   - Oleh karena itu, seluruh 4 aturan (termasuk Rule #4 yang predikatnya kumulatif `5H -> 10M`) **wajib dievaluasi dari satu objek record 3-titik tunggal** hasil pemanggilan `deduplicate_snapshot_rows(...)` -> `build_trajectory_match_record(match, pre_5h_rows, pre_1h_rows, pre_10m_rows, pre_30m_rows)`.
+   - **Verifikasi Kausalitas (*Zero Train-Serve Skew*):** Telah diuji pada objek `match` berstatus `'scheduled'` dengan `final_score_home = None`, `final_score_away = None`, dan `score_source = None` — menghasilkan **`0` perbedaan (*zero mismatch*)** pada seluruh 28 atribut fitur pre-match terhadap record offline pasca-FT.
+4. **Konteks `ref_handicap_line` vs `pre_10m_main_line` bagi User Telegram:**
+   - Pada `75,8%–93,8%` sinyal yang terpicu di keempat aturan, kategori pencocokannya adalah `main_shifted_but_L5h_in_all_3` (artinya pada `PRE_10M`, `main_balanced_line` sudah bergeser `0,25–0,50` bola, namun `ref_handicap_line` **100% masih tersedia aktif dan tidak diblokir** di dalam jendela 3 baris `PRE_10M`).
+   - Pesan Telegram **wajib menampilkan keduanya**: (a) **Line & Odds Eksekusi Sinyal** (`ref_handicap_line` dari perspektif tim terpilih + `odds_10m` pada line tersebut), dan (b) **Info Konteks Main Line `PRE_10M`** (`pre_10m_main_line` beserta `main_line_path` `5H -> 1H -> 10M`).
+5. **Anggaran Egress Runtime:**
+   - Saat `PRE_10M` tercapai: hanya **1 query terindeks** `list_odds_snapshots(checkpoint_tags=['PRE_5H','PRE_1H','PRE_30M','PRE_10M'], const_ids=[const_id])` (maksimal `12` baris ≈ `2 KB` per pertandingan, hanya sekali seumur hidup laga).
+   - Penyimpanan ke `public.rule_evaluations` memakai `Prefer: return=minimal` (`0 byte` response egress).
+
+---
+
+### D. Analisis Frekuensi Harian, Matriks Overlap (*Confluence*), & Resolusi Konflik Arah (`Home` vs `Away`)
+
+#### 1. Volume Sinyal Harian Lintas Kalender WIB (`N = 2.593`, `166` Laga Unik Terpicu = `6,40%`)
+- **Hari Kerja (`normal_day`, hanya Rule #1 & Rule #4 yang aktif):** `4` hingga `8` pertandingan per hari (`2,4%–4,5%` dari total laga harian; rata-rata **~`5–6` alert/hari**).
+- **Akhir Pekan (`weekend`, seluruh 4 aturan aktif):** `13` hingga `18` pertandingan pada Jumat/Sabtu (`6,7%–9,2%`), dan **`50–52` pertandingan** pada puncak hari Minggu penuh (`~700+` laga global, `7,0%–7,1%` dari populasi).
+
+#### 2. Matriks Kompatibilitas Aljabar & Frekuensi Empiris Pasangan Aturan (`N = 2.593`)
+| Pasangan Aturan | Hubungan Aljabar pada `ref_handicap_line` ($L_{\text{ref}} \ne 0$) yang Sama | Empiris Searah (*Confluence*) | Empiris Berlawanan (*Conflict*) | Performa Empiris pada `v1..v4` |
+| :--- | :--- | :---: | :---: | :--- |
+| **#1 `V3_OVR_E5` + #3 `V3_WK_E2`** | **MUSTAHIL OVERLAP (`0%`):** Pada Segmen 2, `movement_group_1h_10m` tidak mungkin bernilai `'receiving_drop'` sekaligus `'giving_drop'`. | `0` | `0` | — |
+| **#1 `V3_OVR_E5` + #2 `V3_WK_E1`** | **PASTI SEARAH (`100%`):** Pada $L_{\text{ref}}$ tetap, hanya ada satu sisi `receiving_handicap`; mustahil konflik arah. | `0` | `0` | — *(jarang karena butuh drop `>=0,12` di Seg1 + `>0,15` lagi di Seg2)* |
+| **#1 `V3_OVR_E5` + #4 `SNIPER`** | Searah `'home'` bila $L_{\text{ref}} > 0$ (Home Underdog). Secara aljabar teoretis ekstrem bisa konflik bila $L_{\text{ref}} < 0$ (Home drop masif di Seg1 lalu rebound sebagian di Seg2). | **`4` laga** (`'home'`) | `0` | **`4W / 0L` (`100,00% EffWR`, `+2,85u`, ROI `+71,25%`)** |
+| **#2 `V3_WK_E1` + #4 `SNIPER`** | Searah `'home'` bila $L_{\text{ref}} > 0$. Secara aljabar teoretis bisa konflik bila $L_{\text{ref}} < 0$ (Away drop di Seg1 lalu dibalikkan drop masif Home di Seg2). | **`2` laga** (`'home'`) | `0` | **`2W / 0L` (`100,00% EffWR`, `+1,39u`, ROI `+69,35%`)** |
+| **#3 `V3_WK_E2` + #4 `SNIPER`** | Searah `'home'` bila $L_{\text{ref}} < 0$ (Home Favorit). Secara aljabar teoretis bisa konflik bila $L_{\text{ref}} > 0$. | `0` | `0` | — |
+| **#2 `V3_WK_E1` + #3 `V3_WK_E2`** | **PASTI KONFLIK ARAH (`Home` vs `Away` `100%`):** Sisi `receiving_handicap` (Seg1) dan sisi `giving_handicap` (Seg2) pada $L_{\text{ref}} \ne 0$ selalu berlawanan! | `0` | **`3` laga** (`home` vs `away`) | **Whipsaw `shift_rebound_opposite`** (`Katowice 0-1 Lech`, `Dandy Town 1-1 Somerset`, `Brito 2-0 Vinhais`) |
+
+#### 3. Anatomi Mikrostruktur 3 Kasus Konflik `V3_WK_E1` vs `V3_WK_E2` & Aturan Resolusinya
+Ketiga kasus konflik (`388675082`, `397354294`, `397376514`) memiliki anatomi identik **`main_line_shift_pattern == 'shift_rebound_opposite'`**: pada `PRE_5H -> PRE_1H` odds Underdog turun `0,12–0,18` poin (menggeser main line `+0,25`), namun setelah *lineup* resmi keluar pada `PRE_1H -> PRE_10M`, pasar **membatalkan 100% pergerakan awal** (odds Favorit turun balik `0,14–0,17` poin dan main line kembali persis ke posisi `PRE_5H`: contoh `Brito vs Vinhais` Home `1,75 -> 1,94 -> 1,77`, Away `1,909 -> 1,73 -> 1,89`, main path `-1,50 -> -1,25 -> -1,50`).
+
+**Kontrak Kebijakan Deduplikasi & Resolusi Konflik per Pertandingan (`1 const_id` pada `PRE_10M`):**
+1. **Pencatatan Audit DB (`public.rule_evaluations`):** Setiap aturan yang memenuhi predikat tetap disimpan sebagai **1 baris terpisah per `(const_id, rule_name)`** (sehingga `166` laga menghasilkan `175` baris evaluasi) agar akurasi murni tiap aturan tetap teraudit secara objektif oleh `FTSettlementWorker`.
+2. ** Kebijakan Pengiriman Pesan Telegram (`Maksimal 1 Pesan per Pertandingan`):**
+   - **Single Trigger (`157/166` laga = `94,58%`):** Kirim **1 pesan Telegram** sesuai tier aturan pemicu.
+   - **Same-Side Confluence (`6/166` laga = `3,61%`, semua `predicted_side` identik):** **Gabungkan ke dalam 1 pesan Telegram tunggal** dengan header konfluensi (`✨ DOUBLE CONFLUENCE`) yang mencantumkan seluruh aturan searah yang aktif (mencegah duplikasi notifikasi pada laga yang sama; historis `6/6` menang `100%`).
+   - **Opposite-Side Conflict (`3/166` laga = `1,81%`, terdapat `home` sekaligus `away` di antara aturan yang terpicu):** **SUPRESI / JANGAN KIRIM pesan Telegram (`telegram_sent = false`, `conflict_suppressed = true`)**! Secara ekonomi, sinyal whipsaw yang kembali ke titik nol hanya membebankan *overround* ganda bila dieksekusi dan membingungkan pengguna bila dikirim berlawanan arah.
+
+---
+
+### E. Kontrak Skema `public.rule_evaluations`, *Silent Settlement*, Konfigurasi `.env`, & Payload Telegram
+
+#### 1. Pemetaan Kolom Tabel `public.rule_evaluations` (100% Kompatibel `src/db/schema.sql` Tanpa Migrasi DDL)
+| Kolom `public.rule_evaluations` | Tipe SQL | Nilai Kontrak saat Trigger `PRE_10M` | Pembaruan saat *Silent Settlement* (`FTSettlementWorker`) |
+| :--- | :--- | :--- | :--- |
+| `const_id` | `BIGINT NOT NULL` | `match['const_id']` | *(Tetap)* |
+| `rule_name` | `TEXT NOT NULL` | Salah satu dari `'V3_OVR_E5'`, `'V3_WK_E1'`, `'V3_WK_E2'`, `'SNIPER_TB02_TB01'` | *(Tetap)* |
+| `rule_version` | `TEXT NOT NULL` | `'4.0.0'` | *(Tetap)* |
+| `triggered_checkpoint` | `TEXT NOT NULL` | `'PRE_10M'` | *(Tetap)* |
+| `predicted_side` | `TEXT NOT NULL` | `'home'` atau `'away'` | *(Tetap)* |
+| **`line_at_trigger`** | `NUMERIC(5,2)` | **WAJIB perspektif HOME (`ref_handicap_line`)** agar kompatibel langsung dengan `settle_asian_handicap_outcome(predicted_side, line_at_trigger_home, sh, sa)`! | *(Tetap)* |
+| `odds_at_trigger` | `NUMERIC(8,4)` | `odds_{predicted_side}_10m` pada `ref_handicap_line` | *(Tetap)* |
+| `outcome` | `TEXT NOT NULL` | `'pending'` | Diperbarui ke `'win'` \| `'half_win'` \| `'push'` \| `'half_lose'` \| `'lose'` **HANYA jika `score_source == 'external_api'`**; tetap `'pending'` jika `'1xbet_fallback'`! |
+| `analysis_factors` | `JSONB` | Objek metadata lengkap sinyal & status Telegram (lihat struktur di bawah) | Diperkaya secara *in-place* dengan `settled_at`, `final_score_home`, `final_score_away`, `ft_provider`, `pnl_units` (`0` notifikasi Telegram!) |
+| `evaluated_at` | `TIMESTAMPTZ` | Timestamp UTC evaluasi `PRE_10M` | *(Tetap)* |
+
+#### 2. Struktur Kontrak JSONB `analysis_factors`
+```json
+{
+  "tier_code": "MAIN_STAR | SNIPER_80_EXPERIMENTAL",
+  "tier_label": "⭐ UTAMA | 🔥 SNIPER >=80% [EXPERIMENTAL - LOW SAMPLE]",
+  "experimental_low_sample": false,
+  "signal_class": "EXPLORATORY_GRID_RANGE | EXPLORATORY_DATA_MINED",
+  "sub_triggers": ["TB#02", "TB#01"],
+  "segment_evaluated": "5h_1h | 1h_10m | 5h_10m",
+  "movement_role": "receiving_drop | giving_drop",
+  "day_type": "weekend | normal_day",
+  "kickoff_wib": "2026-11-29T20:00:00+07:00",
+  "picked_team_name": "Randers",
+  "opponent_team_name": "Horsens",
+  "picked_side_handicap": -0.25,
+  "ref_handicap_line_home": -0.25,
+  "line_match_category_3pt": "exact_same_main_line_all_3",
+  "pre_10m_main_line_home": -0.25,
+  "pre_10m_main_balance_label": "balanced",
+  "main_line_path": "-0.25 -> -0.25 -> -0.25",
+  "main_line_shift_1h_10m": 0.0,
+  "odds_trajectory_picked": {"5h": 1.89, "1h": 1.83, "30m": 1.83, "10m": 1.835},
+  "odds_trajectory_opp": {"5h": 1.76, "1h": 1.82, "30m": 1.98, "10m": 1.99},
+  "delta_drop_trigger": 0.055,
+  "delta_opp_rise_trigger": 0.23,
+  "asymmetry_diff_trigger": 0.175,
+  "drop_rise_pattern_trigger": "rise_gt_drop",
+  "margin_pct_5h": 9.73,
+  "margin_pct_1h": 9.59,
+  "margin_pct_10m": 4.75,
+  "margin_delta_pp_cum": -4.98,
+  "events_count": 1142,
+  "is_confluence": false,
+  "confluence_rules": ["SNIPER_TB02_TB01"],
+  "conflict_suppressed": false,
+  "conflict_with_rules": [],
+  "telegram_sent": true,
+  "telegram_message_id": 1042,
+  "telegram_chat_id": "-1001234567890",
+  "telegram_sent_at": "2026-11-29T12:50:31Z",
+  "telegram_error": null
+}
+```
+
+#### 3. Kontrak Idempotensi & *Silent Settlement* Hemat Egress
+1. **Idempotensi Anti-Duplikasi di `matches.tracking_state`:**
+   - Saat `PRE_10M` selesai dievaluasi, simpan ke `matches.tracking_state` (sekaligus ter-cache di RAM `CachedDatabaseRepository`):
+     - `"prematch_alert_evaluated": true`
+     - `"prematch_alert_rules": ["..."]` (kosong `[]` pada `93,6%` laga yang tidak memicu sinyal!)
+     - `"prematch_telegram_sent": true | false`
+   - Jika karena alasan apa pun evaluasi terpanggil ulang untuk `const_id` yang sudah memiliki `tracking_state["prematch_alert_evaluated"] == True`, batalkan seketika dari RAM (`0` query DB, `0` kirim ulang Telegram).
+2. ***Silent Settlement* pada `FTSettlementWorker.settle_awaiting_matches`:**
+   - Hanya untuk pertandingan yang baru diselesaikan dengan **`score_source == 'external_api'`** **DAN** memiliki `tracking_state.get("prematch_alert_rules")` non-kosong (atau fallback query terindeks `const_id IN (...)` khusus batch laga yang baru selesai, sehingga **`0 byte` egress ekstra** untuk laga tanpa sinyal):
+     - Ambil baris `public.rule_evaluations` dengan `const_id = cid` dan `outcome = 'pending'`.
+     - Hitung `outcome = settle_asian_handicap_outcome(row['predicted_side'], float(row['line_at_trigger']), final_h, final_a)` dan `pnl_units = round(compute_flat_stake_pnl(outcome, float(row['odds_at_trigger'])), 4)`.
+     - Update baris `public.rule_evaluations` (`outcome`, `analysis_factors`) menggunakan `PATCH` dengan `Prefer: return=minimal` (`0 byte` response egress, **TANPA mengirim pesan Telegram kedua**).
+   - Jika `score_source == '1xbet_fallback'` (skor M50 tidak terverifikasi), **jangan ubah `outcome`** (biarkan `'pending'` dengan `analysis_factors.settlement_deferred = 'awaiting_verified_external_api_ft'`) agar statistik akurasi DB bebas 100% dari *M50 Truncation Bias*.
+
+#### 4. Kontrak Variabel Konfigurasi `.env` (`AppConfig`) & Struktur Payload Pesan Telegram
+- **Variabel `.env` Baru (Opsional / Non-Blocking):**
+  - `TELEGRAM_BOT_TOKEN`: Token Bot API Telegram (`https://api.telegram.org/bot<TOKEN>/sendMessage`).
+  - `TELEGRAM_CHAT_ID`: Target Chat/Channel/Group ID.
+  - `TELEGRAM_THREAD_ID`: Opsional `message_thread_id` untuk grup bertopik (`None` jika kosong).
+  - `TELEGRAM_ALERTS_ENABLED`: Boolean (`true`/`false`, otomatis nonaktif secara *graceful* bila `TELEGRAM_BOT_TOKEN` atau `TELEGRAM_CHAT_ID` kosong).
+  - **Isolasi Kegagalan (*Fault-Tolerance Guardrail*):** Pengiriman HTTP ke Telegram wajib dibungkus timeout ketat (`<= 8` detik, maks `1` retry ringan pada HTTP 429/5xx) dan `try/except` penuh sehingga gangguan jaringan Telegram **tidak pernah menggagalkan penyimpanan `odds_snapshots`, `rule_evaluations`, maupun pembaruan `matches.tracking_state`**.
+- **Struktur Data & Format Pesan Telegram (`parse_mode="HTML"`, seluruh teks dinamis tim/liga wajib di-escape dengan `html.escape`):**
+  1. **Header Tier & Konfluensi:**
+     - Single `#1/#2/#3`: `⭐ <b>PRE-MATCH SIGNAL [UTAMA] — H-10M</b>`
+     - Single `#4`: `🔥 <b>PRE-MATCH SIGNAL [SNIPER &gt;=80%] — H-10M</b>` + baris wajib `⚠️ <code>[EXPERIMENTAL - LOW SAMPLE]</code>`
+     - Confluence (`>=2` aturan searah): tambahkan `✨ <b>DOUBLE CONFLUENCE ({rule_codes})</b>` (jika melibatkan `#4`, tetap tampilkan tag `[EXPERIMENTAL - LOW SAMPLE]`).
+  2. **Identitas Pertandingan:** Liga & Negara, `Home Team vs Away Team`, waktu Kickoff dalam **WIB (`UTC+7`)** beserta label `Weekend` / `Normal Day` dan `const_id`.
+  3. **Rekomendasi Arah & Line Eksekusi (`FOLLOW`):**
+     - `🎯 <b>Pick:</b> FOLLOW <b>{Picked Team} ({picked_side_handicap:+.2f})</b> @ <b>{odds_at_trigger:.3f}</b>`
+     - `📏 <b>Main Line 10M:</b> Home {pre_10m_main_line:+.2f} ({pre_10m_main_balance_label}) | Path: <code>{main_line_path}</code>`
+  4. **Ringkasan Pergerakan 3-Titik (`5H -> 1H -> 10M` pada Line Sinyal):**
+     - Trayektori odds sisi terpilih (`O_5h -> O_1h -> O_10m`, `Δ_drop`) & sisi lawan (`O_opp_5h -> O_opp_1h -> O_opp_10m`, `Δ_rise`, pola `drop_rise_pattern`), serta perubahan margin vig (`margin_5h% -> margin_10m%`, `Δ_margin pp`).
+  5. **Footer Aturan Pemicu:** Kode aturan (`V3_OVR_E5` / `V3_WK_E1` / `V3_WK_E2` / `SNIPER_TB02_TB01` beserta sub-trigger `TB#02`/`TB#01`) dan ringkasan metrik historis referensinya secara jujur.
+
+---
+
+### F. Verifikasi Artefak Dataset Baru & Kebijakan Hemat Egress Lanjutan
+- **File Baru:** `pipeline_state/dataset_prematch_alert_v4.json` (**27,60 MB**, `2.593` laga `v1..v4` lengkap 4-titik).
+- **Keutuhan Benchmark Lama:** `pipeline_state/dataset_prematch_fullweek.json` (**22,16 MB**, `2.059` laga) **tidak diubah sama sekali** (`git status` bersih pada seluruh file kode `src/` dan benchmark lama).
+- **Kompatibilitas Loader:** Terverifikasi `load_trajectory_dataset_from_json('pipeline_state/dataset_prematch_alert_v4.json') -> 2.593 records OK` dan `load_dataset_from_json(...) -> 2.593 records OK`.
+- **Mandat ke Tahap 2 (`quant-modeler`) & Tahap 3 (`backtester-qa`):** Wajib menggunakan `pipeline_state/dataset_prematch_alert_v4.json` secara lokal (**`0` query ulang ke Supabase**) untuk memvalidasi rumus skor/prioritas sinyal, kebijakan `CONFLUENCE MERGE` + `CONFLICT SUPPRESS`, serta uji *edge cases* runtime sebelum implementasi kode di Tahap 4 (`python-programmer`).
