@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from importlib import import_module
-from typing import Any
+from typing import Any, Tuple
 
-__all__ = [
+_PREMATCH_EXPORTS: Tuple[str, ...] = (
     "ASYMMETRY_DIFF_BINS",
     "ASYMMETRY_RATIO_BINS",
     "BALANCED_MARKET_EFFICIENCY_WARNING",
@@ -104,12 +104,101 @@ __all__ = [
     "load_trajectory_dataset_from_supabase",
     "two_proportion_z_test",
     "wilson_ci_95",
-]
+)
+
+_LIVE_EXPORTS: Tuple[str, ...] = (
+    "DEFAULT_LIVE_SLIPPAGE_GRID",
+    "DEFAULT_PORTFOLIO_CONFLUENCE_PRIORITY",
+    "EXEC_TIER_HUMAN_STABLE",
+    "EXEC_TIER_LATENCY_MODERATE_EVENT",
+    "EXEC_TIER_LATENCY_SENSITIVE_POST_GOAL",
+    "LINE_STRATA_4WAY",
+    "LIVE_ANTI_SIGNAL_SPECS",
+    "LIVE_BENCHMARK_CHECKPOINTS",
+    "LIVE_CORE_PORTFOLIO_DEFS",
+    "LIVE_DATA_SNOOPING_WARNING_NOTE",
+    "LIVE_DISLOCATION_ALPHA_DISCOVERY",
+    "LIVE_DISLOCATION_ALPHA_LEVEL",
+    "LIVE_DISLOCATION_ALPHA_NONLEVEL",
+    "LIVE_DISLOCATION_CALIBRATION_CHECKPOINTS",
+    "LIVE_DOUBLE_CLIFF_WARNING_NOTE",
+    "LIVE_LBDO_FRAGILE_WARNING_NOTE",
+    "LIVE_LINE_SHIFT_SENSITIVE_NOTE",
+    "LIVE_LOW_SAMPLE_WARNING_NOTE",
+    "LIVE_NON_QUARTER_EFFWR_BIAS_NOTE",
+    "LIVE_SEGMENT_KEYS",
+    "LIVE_SETTLEMENT_CONVENTION",
+    "LIVE_SIGNAL_CLASS_AVOIDANCE_GUARDRAIL",
+    "LIVE_SIGNAL_CLASS_EXPLORATORY_DATA_MINED",
+    "LIVE_SIGNAL_CLASS_EXPLORATORY_GRID",
+    "LIVE_SIGNAL_CLASS_STRUCTURAL_CANDIDATE",
+    "LIVE_SIGNAL_CLASS_STRUCTURAL_OOS_CONFIRMED",
+    "LIVE_SPLIT_CUT_UTC",
+    "LIVE_SPLIT_CUT_WIB",
+    "LIVE_SPLIT_DISCOVERY",
+    "LIVE_SPLIT_HOLDOUT_OOS",
+    "LIVE_SPLIT_PURE_POST_V3_OOS",
+    "LIVE_STRATEGY_SPECS",
+    "LIVE_THIN_DELTA_BINS_003",
+    "LIVE_THIN_DELTA_BINS_005",
+    "PILLAR_L4_DIAGNOSTIC_WARNING",
+    "PILLAR_L4_STATUS_DIAGNOSTIC",
+    "POOLED_INTRA_LIVE_SEGMENTS",
+    "PURE_POST_V3_OOS_CUT_UTC",
+    "PURE_POST_V3_OOS_CUT_WIB",
+    "VALID_EXECUTION_LATENCY_TIERS",
+    "VALID_LIVE_SIGNAL_CLASSES",
+    "analyze_live_matches",
+    "analyze_non_quarter_forensic_breakdown",
+    "analyze_pillar_l1",
+    "analyze_pillar_l2",
+    "analyze_pillar_l3",
+    "audit_live_population_and_anomalies",
+    "build_pillar_l4_diagnostic_metadata",
+    "calibrate_dislocation_alpha_discovery",
+    "classify_handicap_line_stratum",
+    "classify_segment_rom_movement_group",
+    "compute_bh_fdr",
+    "compute_live_rest_of_match_line",
+    "compute_live_segment_drop_vs_rise",
+    "evaluate_live_avoidance_guardrails",
+    "evaluate_live_bets",
+    "evaluate_live_bets_across_splits",
+    "evaluate_live_portfolio",
+    "evaluate_live_strategy_for_match",
+    "evaluate_master_live_strategies",
+    "find_first_red_card_checkpoint",
+    "format_live_terminal_report",
+    "get_live_strategy_spec",
+    "get_safe_match_minute",
+    "is_checkpoint_score_synced",
+    "is_non_quarter_line",
+    "is_pure_post_v3_oos_match",
+    "load_live_dataset_from_json",
+    "resolve_live_match_portfolio",
+    "resolve_live_strategy_id",
+    "resolve_match_live_split",
+    "settle_live_asian_handicap_two_half_bet_split",
+    "settle_live_bet",
+    "simulate_live_execution_slippage",
+)
+
+_PREMATCH_EXPORT_SET = frozenset(_PREMATCH_EXPORTS)
+_LIVE_EXPORT_SET = frozenset(_LIVE_EXPORTS)
+
+__all__ = list(_PREMATCH_EXPORTS) + list(_LIVE_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:
-    """Lazily re-export `prematch_drop` symbols so `python3 -m src.analysis.prematch_drop` emits no runpy warning."""
-    if name in __all__:
+    """
+    Lazily re-export `prematch_drop` and `live_analysis` symbols so invoking
+    `python3 -m src.analysis.prematch_drop` or `python3 -m src.analysis.live_analysis`
+    emits no `runpy` warning.
+    """
+    if name in _PREMATCH_EXPORT_SET:
         module = import_module("src.analysis.prematch_drop")
+        return getattr(module, name)
+    if name in _LIVE_EXPORT_SET:
+        module = import_module("src.analysis.live_analysis")
         return getattr(module, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
