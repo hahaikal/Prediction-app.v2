@@ -15,6 +15,13 @@ from src.db.repository import (
     compute_dataset_completeness_metadata,
 )
 from src.engine.state_machine import MatchTrackingState
+from src.notifications.telegram_notifier import TelegramNotifier
+from src.rules.prematch_alert_rules import (
+    PREMATCH_SNAPSHOT_QUERY_TAGS,
+    REQUIRED_3PT_PREMATCH_CHECKPOINTS,
+    evaluate_prematch_alert_portfolio,
+    persist_portfolio_evaluations_idempotent,
+)
 from src.scraper.parser import (
     extract_live_score_and_minute,
     is_handicap_market_blocked,
@@ -76,10 +83,14 @@ class CheckpointTrackerWorker:
         config: AppConfig,
         session: OneXBetSessionManager,
         repository: DatabaseRepository,
+        notifier: Optional[TelegramNotifier] = None,
     ) -> None:
         self.config = config
         self.session = session
         self.repository = repository
+        self.notifier = (
+            notifier if notifier is not None else TelegramNotifier.from_config(config)
+        )
         concurrency = max(1, int(self.config.worker_concurrency))
         self._live_semaphore = asyncio.Semaphore(concurrency)
         self._prematch_semaphore = asyncio.Semaphore(concurrency)
@@ -246,6 +257,120 @@ class CheckpointTrackerWorker:
             )
             return True
 
+    async def _evaluate_and_dispatch_pre10m_alerts(
+        self,
+        match: Dict[str, Any],
+        state: MatchTrackingState,
+        existing_raw: Dict[str, Any],
+        merged_state: Dict[str, Any],
+        evaluated_at: datetime,
+    ) -> None:
+        """
+        Single Trigger Hook at `PRE_10M` (`03_validasi_qa.md` §10.4 Mandates 1, 3, 4, 7, 10):
+          1. Layer-1 RAM gate: skip immediately if `prematch_alert_evaluated` is already True
+             or if `{"PRE_5H", "PRE_1H", "PRE_10M"}` is incomplete (`0` DB queries).
+          2. Single indexed `list_odds_snapshots` fetch + single `evaluate_prematch_alert_portfolio`
+             3-point evaluation (`PRE_30M` optional).
+          3. Layer-2 DB idempotency check (`list_rule_evaluations`) before sending at most `1`
+             Telegram alert (`0` on `OPPOSITE_SIDE_CONFLICT`) and plain-inserting audit rows.
+          4. Piggybacks `prematch_alert_*` flags onto `merged_state` for atomic single-PATCH write.
+        """
+        if bool(existing_raw.get("prematch_alert_evaluated")):
+            return
+
+        completed_set = set(state.completed_checkpoints)
+        if "PRE_10M" not in completed_set:
+            return
+
+        const_id = int(match["const_id"])
+
+        # Mandate #1: Graceful skip in RAM when PRE_5H or PRE_1H was missed/cancelled (0 DB queries)
+        if not REQUIRED_3PT_PREMATCH_CHECKPOINTS.issubset(completed_set):
+            merged_state["prematch_alert_evaluated"] = True
+            merged_state["prematch_alert_decision"] = "SKIPPED_INCOMPLETE_3PT"
+            merged_state["prematch_alert_rules"] = []
+            merged_state["prematch_telegram_sent"] = False
+            logger.info(
+                "Skipping PRE_10M alert evaluation for const_id=%d: incomplete 3-pt checkpoints (%s)",
+                const_id,
+                sorted(completed_set),
+            )
+            return
+
+        snapshots = await asyncio.to_thread(
+            self.repository.list_odds_snapshots,
+            list(PREMATCH_SNAPSHOT_QUERY_TAGS),
+            [const_id],
+        )
+        portfolio = evaluate_prematch_alert_portfolio(match, snapshots)
+
+        if not portfolio.signals:
+            merged_state["prematch_alert_evaluated"] = True
+            merged_state["prematch_alert_decision"] = portfolio.decision
+            merged_state["prematch_alert_rules"] = []
+            merged_state["prematch_telegram_sent"] = False
+            return
+
+        # Layer-2 idempotency guard against mid-flight crash before `update_match_state`
+        existing_evals: List[Dict[str, Any]] = []
+        if hasattr(self.repository, "list_rule_evaluations"):
+            existing_evals = await asyncio.to_thread(
+                self.repository.list_rule_evaluations,
+                [const_id],
+            )
+
+        prior_sent_row = next(
+            (
+                row
+                for row in existing_evals
+                if isinstance(row.get("analysis_factors"), dict)
+                and bool(row["analysis_factors"].get("telegram_sent"))
+            ),
+            None,
+        )
+        already_sent_tg = prior_sent_row is not None
+
+        if portfolio.should_send_telegram:
+            if already_sent_tg and prior_sent_row is not None:
+                pf = prior_sent_row["analysis_factors"]
+                portfolio.apply_telegram_delivery_metadata(
+                    telegram_sent=True,
+                    telegram_message_id=pf.get("telegram_message_id"),
+                    telegram_chat_id=pf.get("telegram_chat_id"),
+                    telegram_sent_at=pf.get("telegram_sent_at"),
+                    telegram_error=None,
+                )
+            else:
+                await self.notifier.send_portfolio_alert_async(portfolio)
+        else:
+            portfolio.apply_telegram_delivery_metadata(telegram_sent=False)
+
+        await asyncio.to_thread(
+            persist_portfolio_evaluations_idempotent,
+            self.repository,
+            portfolio,
+            existing_evals,
+            evaluated_at,
+        )
+
+        any_tg_sent = already_sent_tg or any(
+            bool(sig.analysis_factors.get("telegram_sent")) for sig in portfolio.signals
+        )
+        merged_state["prematch_alert_evaluated"] = True
+        merged_state["prematch_alert_decision"] = portfolio.decision
+        merged_state["prematch_alert_rules"] = list(portfolio.triggered_rules)
+        merged_state["prematch_telegram_sent"] = bool(any_tg_sent)
+        if portfolio.conflict_suppressed:
+            merged_state["prematch_conflict_suppressed"] = True
+
+        logger.info(
+            "Evaluated PRE_10M alerts for const_id=%d: decision=%s rules=%s telegram_sent=%s",
+            const_id,
+            portfolio.decision,
+            portfolio.triggered_rules,
+            any_tg_sent,
+        )
+
     async def _process_single_prematch(
         self,
         match: Dict[str, Any],
@@ -303,6 +428,25 @@ class CheckpointTrackerWorker:
                         )
 
                 merged_state = {**existing_raw, **state.to_dict()}
+
+                if "PRE_10M" in state.completed_checkpoints and not bool(
+                    existing_raw.get("prematch_alert_evaluated")
+                ):
+                    try:
+                        await self._evaluate_and_dispatch_pre10m_alerts(
+                            match=fresh,
+                            state=state,
+                            existing_raw=existing_raw,
+                            merged_state=merged_state,
+                            evaluated_at=current_time,
+                        )
+                    except Exception as eval_exc:
+                        logger.warning(
+                            "Isolated PRE_10M alert evaluation error for const_id=%d: %s",
+                            const_id,
+                            eval_exc,
+                        )
+
                 await asyncio.to_thread(
                     self.repository.update_match_state,
                     const_id,
