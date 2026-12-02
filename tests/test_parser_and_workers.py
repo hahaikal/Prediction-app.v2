@@ -123,7 +123,7 @@ class TestParserAndWorkers(unittest.TestCase):
         """Verify PrematchScanner enforces >=300m lead time & upserts valid matches, and FTSettlement resolves scores."""
         repo = InMemoryRepository()
         scanner = PrematchScannerWorker(
-            config=self.config,
+            config=AppConfig(min_events_count=200),
             session=DummySession(self.samples),  # type: ignore[arg-type]
             repository=repo,
         )
@@ -417,6 +417,53 @@ class TestParserAndWorkers(unittest.TestCase):
         self.assertEqual({m["const_id"] for m in upserted_rotated}, {777001})
         self.assertEqual(repo.get_match(777001)["prematch_game_id"], 111999)
         self.assertEqual(repo.get_match(777001)["tracking_state"]["completed_checkpoints"], ["PRE_5H"])
+
+    def test_prematch_scanner_default_min_events_count_350(self) -> None:
+        """Verify default AppConfig().min_events_count is 350 (rejects 349, accepts 350)."""
+        default_cfg = AppConfig()
+        self.assertEqual(default_cfg.min_events_count, 350)
+
+        repo = InMemoryRepository()
+        now_dt = datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc)
+        ko_ts = int((now_dt + timedelta(hours=7)).timestamp())
+        feed = [
+            {
+                "id": 222001,
+                "constId": 888001,
+                "kind": 3,
+                "startTs": ko_ts,
+                "gameTypeName": "",
+                "homeAwayFlag": False,
+                "eventsCount": 349,
+                "sport": {"id": 1},
+                "liga": {"id": 21, "name": "Lower League"},
+                "opponent1": {"fullName": "Team A"},
+                "opponent2": {"fullName": "Team B"},
+            },
+            {
+                "id": 222002,
+                "constId": 888002,
+                "kind": 3,
+                "startTs": ko_ts,
+                "gameTypeName": "",
+                "homeAwayFlag": False,
+                "eventsCount": 350,
+                "sport": {"id": 1},
+                "liga": {"id": 22, "name": "Top League"},
+                "opponent1": {"fullName": "Team C"},
+                "opponent2": {"fullName": "Team D"},
+            },
+        ]
+
+        scanner = PrematchScannerWorker(
+            config=default_cfg,
+            session=DummySession({}),  # type: ignore[arg-type]
+            repository=repo,
+        )
+        upserted = scanner.process_feed_payload(feed, now=now_dt)
+        self.assertEqual({m["const_id"] for m in upserted}, {888002})
+        self.assertIsNone(repo.get_match(888001))
+        self.assertIsNotNone(repo.get_match(888002))
 
     def test_daemon_single_instance_lock_blocks_second_instance(self) -> None:
         """Ensure `acquire_daemon_lock` prevents duplicate `src.main` processes from running."""
