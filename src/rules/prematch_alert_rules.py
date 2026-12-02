@@ -1085,12 +1085,20 @@ def settle_pending_rule_evaluations_for_match(
 ) -> int:
     """
     Silently settle `'pending'` `public.rule_evaluations` rows for `const_id` at Full-Time
-    (`0` Telegram messages sent — Mandate #7 & #9):
+    (`0` Telegram messages sent — covers `PRE_10M`, `LIVE_M20`, & `GOAL_1_INSTANT` rows):
 
       1. STRICT M50 GUARD: Settles ONLY when `score_source == 'external_api'`.
          When `score_source == '1xbet_fallback'`, leaves `outcome = 'pending'` untouched (`0` queries).
-      2. ZERO-EGRESS FAST SKIP: If `tracking_state['prematch_alert_rules']` is explicitly `[]`,
-         returns `0` immediately (`0` DB queries for the ~93.6% of matches without signals).
+      2. CRASH-SAFE ZERO-EGRESS FAST SKIP (`03_validasi_qa.md` §12.5 Mandate #7):
+         Skips DB query (`return 0`) ONLY when ALL three conditions hold:
+           a. `tracking_state['prematch_alert_rules']` is explicitly `[]`, AND
+           b. Every completed live candidate checkpoint
+              `(completed_checkpoints ∩ {'LIVE_M20', 'GOAL_1_INSTANT'})` is present in
+              `tracking_state['live_alert_evaluated_checkpoints']`, AND
+           c. `not tracking_state.get('live_alert_rules')`.
+         This guarantees `0` DB queries for no-signal matches (`~89%` of matches), while
+         settling 100% of pure-Live matches (`prematch_alert_rules == []` with active Live signals)
+         AND recovering any orphaned mid-flight crash rows!
       3. Computes exact Asian Handicap outcome on Home-perspective `line_at_trigger` via
          `settle_asian_handicap_outcome` and enriches `analysis_factors` with `pnl_units`.
     """
@@ -1099,8 +1107,21 @@ def settle_pending_rule_evaluations_for_match(
 
     if isinstance(tracking_state, Mapping) and "prematch_alert_rules" in tracking_state:
         recorded_rules = tracking_state.get("prematch_alert_rules")
-        if isinstance(recorded_rules, list) and len(recorded_rules) == 0:
-            return 0
+        pm_empty = isinstance(recorded_rules, list) and len(recorded_rules) == 0
+        if pm_empty:
+            completed_live_candidates = {
+                str(tag)
+                for tag in (tracking_state.get("completed_checkpoints") or [])
+                if str(tag) in ("LIVE_M20", "GOAL_1_INSTANT")
+            }
+            evaluated_live_cps = {
+                str(tag)
+                for tag in (tracking_state.get("live_alert_evaluated_checkpoints") or [])
+            }
+            recorded_live_rules = tracking_state.get("live_alert_rules")
+            live_empty = not recorded_live_rules
+            if completed_live_candidates.issubset(evaluated_live_cps) and live_empty:
+                return 0
 
     pending_rows = repository.list_rule_evaluations(
         const_ids=[int(const_id)],

@@ -1,4 +1,4 @@
-"""Modular Rule Engine foundation for Phase 2 prediction rules and Pre-Match Telegram alerts."""
+"""Modular Rule Engine foundation for Phase 2 prediction rules, Pre-Match, and Live Telegram alerts."""
 
 from __future__ import annotations
 
@@ -7,6 +7,53 @@ from typing import TYPE_CHECKING, Any
 from src.rules.base import BasePredictionRule, RuleSignal, settle_asian_handicap_outcome
 
 if TYPE_CHECKING:
+    from src.rules.live_alert_rules import (
+        CAUTION_OPPOSITE_TO_PREMATCH_ALERT,
+        CAUTION_OPPOSITE_TO_PRIOR_M20,
+        CAUTION_TRIGGER_BELOW_IDEAL_FLOOR,
+        EXECUTION_ACTION_HARD_STOP,
+        EXECUTION_ACTION_IDEAL,
+        EXECUTION_ACTION_TOLERANSI_025,
+        HISTORICAL_LIVE_RULE_BENCHMARKS,
+        LATENCY_TIER_HUMAN_STABLE,
+        LATENCY_TIER_POST_GOAL,
+        LIVE_ALERT_CHECKPOINT_G1,
+        LIVE_ALERT_CHECKPOINT_M20,
+        LIVE_ALERT_EVAL_CHECKPOINTS,
+        LIVE_ALERT_RULE_VERSION,
+        LIVE_DISLOCATION_THRESHOLD,
+        LIVE_M02_MIN_MINUTE,
+        LIVE_MODE_DISABLED,
+        LIVE_MODE_OPSI_B_AND_D,
+        LIVE_MODE_OPSI_D_ONLY,
+        LIVE_RULE_PRIORITY_ORDER,
+        LIVE_TIER_5_7_SET,
+        OPTION_OPSI_B,
+        OPTION_OPSI_D,
+        QA_SIGNAL_CLASS_EXPLORATORY_DATA_MINED,
+        QA_SIGNAL_CLASS_STRUCTURAL_OOS,
+        RULE_NAME_LIVE_M02,
+        RULE_NAME_LIVE_M03,
+        RULE_NAME_LIVE_S06,
+        SUB_TRIGGER_LIVE_M06,
+        SUB_TRIGGER_LIVE_M07,
+        ExecutionPriceGuardrails,
+        LivePortfolioEvaluationResult,
+        classify_live_margin_tier,
+        compute_execution_price_guardrails,
+        derive_live_checkpoint_features,
+        detect_live_anti_signal_avoid_sides,
+        evaluate_live_alert_portfolio,
+        evaluate_live_m02,
+        evaluate_live_m03,
+        evaluate_live_s06,
+        parse_live_alert_mode,
+        persist_live_portfolio_evaluations_idempotent,
+        recover_prior_live_m20_summary,
+        resolve_live_checkpoint_portfolio,
+        resolve_prematch_alert_context,
+        select_deduped_main_line_row,
+    )
     from src.rules.prematch_alert_rules import (
         CANONICAL_PREMATCH_RULES_IN_PRIORITY_ORDER,
         CAUTION_BALANCED_FLAT_VIG,
@@ -81,17 +128,72 @@ _PREMATCH_ALERT_EXPORTS: frozenset[str] = frozenset(
     }
 )
 
+_LIVE_ALERT_EXPORTS: frozenset[str] = frozenset(
+    {
+        "LIVE_ALERT_RULE_VERSION",
+        "LIVE_ALERT_CHECKPOINT_M20",
+        "LIVE_ALERT_CHECKPOINT_G1",
+        "LIVE_ALERT_EVAL_CHECKPOINTS",
+        "LIVE_MODE_OPSI_B_AND_D",
+        "LIVE_MODE_OPSI_D_ONLY",
+        "LIVE_MODE_DISABLED",
+        "RULE_NAME_LIVE_S06",
+        "RULE_NAME_LIVE_M03",
+        "RULE_NAME_LIVE_M02",
+        "SUB_TRIGGER_LIVE_M07",
+        "SUB_TRIGGER_LIVE_M06",
+        "LIVE_RULE_PRIORITY_ORDER",
+        "OPTION_OPSI_D",
+        "OPTION_OPSI_B",
+        "LIVE_TIER_5_7_SET",
+        "LIVE_DISLOCATION_THRESHOLD",
+        "LIVE_M02_MIN_MINUTE",
+        "QA_SIGNAL_CLASS_STRUCTURAL_OOS",
+        "QA_SIGNAL_CLASS_EXPLORATORY_DATA_MINED",
+        "LATENCY_TIER_HUMAN_STABLE",
+        "LATENCY_TIER_POST_GOAL",
+        "CAUTION_OPPOSITE_TO_PREMATCH_ALERT",
+        "CAUTION_OPPOSITE_TO_PRIOR_M20",
+        "CAUTION_TRIGGER_BELOW_IDEAL_FLOOR",
+        "EXECUTION_ACTION_IDEAL",
+        "EXECUTION_ACTION_TOLERANSI_025",
+        "EXECUTION_ACTION_HARD_STOP",
+        "HISTORICAL_LIVE_RULE_BENCHMARKS",
+        "ExecutionPriceGuardrails",
+        "LivePortfolioEvaluationResult",
+        "parse_live_alert_mode",
+        "classify_live_margin_tier",
+        "select_deduped_main_line_row",
+        "compute_execution_price_guardrails",
+        "resolve_prematch_alert_context",
+        "recover_prior_live_m20_summary",
+        "derive_live_checkpoint_features",
+        "detect_live_anti_signal_avoid_sides",
+        "evaluate_live_s06",
+        "evaluate_live_m03",
+        "evaluate_live_m02",
+        "resolve_live_checkpoint_portfolio",
+        "evaluate_live_alert_portfolio",
+        "persist_live_portfolio_evaluations_idempotent",
+    }
+)
+
 __all__ = [
     "BasePredictionRule",
     "RuleSignal",
     "settle_asian_handicap_outcome",
     *sorted(_PREMATCH_ALERT_EXPORTS),
+    *sorted(_LIVE_ALERT_EXPORTS),
 ]
 
 
 def __getattr__(name: str) -> Any:
     if name in _PREMATCH_ALERT_EXPORTS:
         from src.rules import prematch_alert_rules as _mod
+
+        return getattr(_mod, name)
+    if name in _LIVE_ALERT_EXPORTS:
+        from src.rules import live_alert_rules as _mod
 
         return getattr(_mod, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
