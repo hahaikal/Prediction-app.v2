@@ -16,7 +16,21 @@ from src.db.repository import (
 )
 from src.engine.state_machine import MatchTrackingState
 from src.notifications.telegram_notifier import TelegramNotifier
+from src.rules.live_alert_rules import (
+    LIVE_ALERT_CHECKPOINT_G1,
+    LIVE_ALERT_CHECKPOINT_M20,
+    LIVE_ALERT_EVAL_CHECKPOINTS,
+    LIVE_MODE_DISABLED,
+    LIVE_MODE_OPSI_D_ONLY,
+    evaluate_live_alert_portfolio,
+    parse_live_alert_mode,
+    persist_live_portfolio_evaluations_idempotent,
+    recover_prior_live_m20_summary,
+)
 from src.rules.prematch_alert_rules import (
+    PORTFOLIO_DECISION_SAME_SIDE_CONFLUENCE,
+    PORTFOLIO_DECISION_SINGLE_SIGNAL,
+    PREMATCH_ALERT_TRIGGER_CHECKPOINT,
     PREMATCH_SNAPSHOT_QUERY_TAGS,
     REQUIRED_3PT_PREMATCH_CHECKPOINTS,
     evaluate_prematch_alert_portfolio,
@@ -289,6 +303,9 @@ class CheckpointTrackerWorker:
             merged_state["prematch_alert_evaluated"] = True
             merged_state["prematch_alert_decision"] = "SKIPPED_INCOMPLETE_3PT"
             merged_state["prematch_alert_rules"] = []
+            merged_state["prematch_alert_side"] = None
+            merged_state["prematch_line_at_trigger_home"] = None
+            merged_state["prematch_odds_at_trigger"] = None
             merged_state["prematch_telegram_sent"] = False
             logger.info(
                 "Skipping PRE_10M alert evaluation for const_id=%d: incomplete 3-pt checkpoints (%s)",
@@ -308,6 +325,9 @@ class CheckpointTrackerWorker:
             merged_state["prematch_alert_evaluated"] = True
             merged_state["prematch_alert_decision"] = portfolio.decision
             merged_state["prematch_alert_rules"] = []
+            merged_state["prematch_alert_side"] = None
+            merged_state["prematch_line_at_trigger_home"] = None
+            merged_state["prematch_odds_at_trigger"] = None
             merged_state["prematch_telegram_sent"] = False
             return
 
@@ -323,7 +343,9 @@ class CheckpointTrackerWorker:
             (
                 row
                 for row in existing_evals
-                if isinstance(row.get("analysis_factors"), dict)
+                if str(row.get("triggered_checkpoint") or PREMATCH_ALERT_TRIGGER_CHECKPOINT)
+                == PREMATCH_ALERT_TRIGGER_CHECKPOINT
+                and isinstance(row.get("analysis_factors"), dict)
                 and bool(row["analysis_factors"].get("telegram_sent"))
             ),
             None,
@@ -359,6 +381,9 @@ class CheckpointTrackerWorker:
         merged_state["prematch_alert_evaluated"] = True
         merged_state["prematch_alert_decision"] = portfolio.decision
         merged_state["prematch_alert_rules"] = list(portfolio.triggered_rules)
+        merged_state["prematch_alert_side"] = portfolio.predicted_side
+        merged_state["prematch_line_at_trigger_home"] = portfolio.line_at_trigger_home
+        merged_state["prematch_odds_at_trigger"] = portfolio.odds_at_trigger
         merged_state["prematch_telegram_sent"] = bool(any_tg_sent)
         if portfolio.conflict_suppressed:
             merged_state["prematch_conflict_suppressed"] = True
@@ -368,6 +393,210 @@ class CheckpointTrackerWorker:
             const_id,
             portfolio.decision,
             portfolio.triggered_rules,
+            any_tg_sent,
+        )
+
+    async def _evaluate_and_dispatch_live_alerts(
+        self,
+        match: Dict[str, Any],
+        state: MatchTrackingState,
+        checkpoint_tag: str,
+        merged_state: Dict[str, Any],
+        evaluated_at: datetime,
+        first_goal_minute: Optional[int] = None,
+    ) -> None:
+        """
+        Isolated Live Checkpoint Alert Hook for `LIVE_M20` and `GOAL_1_INSTANT`
+        (`03_validasi_qa.md` §12.5 Mandates 3, 4, 5, 6, 7):
+
+          1. RAM Fast-Skip (`0` DB queries) when:
+             - `checkpoint_tag` already in `live_alert_evaluated_checkpoints`, OR
+             - `telegram_live_mode == 'DISABLED'`, OR
+             - `telegram_live_mode == 'OPSI_D_ONLY'` on `LIVE_M20`, OR
+             - `'PRE_10M'` not in `completed_checkpoints`, OR
+             - `telegram_live_mode == 'OPSI_D_ONLY'` on `GOAL_1_INSTANT` with non-valid `PRE_10M`.
+          2. Anti-VAR-Leak (`cid = 397207802`): Reads `(score_home, score_away, match_minute)`
+             STRICTLY from saved `odds_snapshots` rows (`gameEvents` post-retry), NEVER from
+             pre-retry `LiveFeed` variables.
+          3. Layer-2 Idempotency STRICTLY isolated by `row.get("triggered_checkpoint") == checkpoint_tag`
+             so `PRE_10M` & `LIVE_M20` Telegram sends never block `GOAL_1_INSTANT`.
+          4. Piggybacks `live_alert_*` metadata onto `merged_state` for single atomic PATCH without
+             touching any `prematch_alert_*` keys.
+        """
+        if checkpoint_tag not in LIVE_ALERT_EVAL_CHECKPOINTS:
+            return
+
+        def _mark_cp_evaluated() -> None:
+            eval_cps = list(merged_state.get("live_alert_evaluated_checkpoints") or [])
+            if checkpoint_tag not in eval_cps:
+                eval_cps.append(checkpoint_tag)
+            merged_state["live_alert_evaluated_checkpoints"] = eval_cps
+            merged_state.setdefault("live_alert_rules", [])
+
+        existing_eval_cps = list(merged_state.get("live_alert_evaluated_checkpoints") or [])
+        if checkpoint_tag in existing_eval_cps:
+            return
+
+        live_mode = parse_live_alert_mode(self.config.telegram_live_mode)
+        if live_mode == LIVE_MODE_DISABLED:
+            _mark_cp_evaluated()
+            return
+
+        if live_mode == LIVE_MODE_OPSI_D_ONLY and checkpoint_tag == LIVE_ALERT_CHECKPOINT_M20:
+            _mark_cp_evaluated()
+            return
+
+        completed_set = set(state.completed_checkpoints)
+        if PREMATCH_ALERT_TRIGGER_CHECKPOINT not in completed_set:
+            _mark_cp_evaluated()
+            return
+
+        valid_pm_decisions = (
+            PORTFOLIO_DECISION_SINGLE_SIGNAL,
+            PORTFOLIO_DECISION_SAME_SIDE_CONFLUENCE,
+        )
+        pm_decision_in_state = merged_state.get("prematch_alert_decision")
+        if (
+            live_mode == LIVE_MODE_OPSI_D_ONLY
+            and checkpoint_tag == LIVE_ALERT_CHECKPOINT_G1
+            and "prematch_alert_decision" in merged_state
+            and pm_decision_in_state not in valid_pm_decisions
+        ):
+            _mark_cp_evaluated()
+            return
+
+        const_id = int(match["const_id"])
+        snapshots = await asyncio.to_thread(
+            self.repository.list_odds_snapshots,
+            [PREMATCH_ALERT_TRIGGER_CHECKPOINT, checkpoint_tag],
+            [const_id],
+        )
+
+        # Layer-2 fallback lookup ONLY for in-flight pre-upgrade matches where
+        # `prematch_alert_decision` is valid but `prematch_alert_side` was not yet cached in RAM.
+        prefetched_evals: Optional[List[Dict[str, Any]]] = None
+        needs_pm_side_fallback = (
+            checkpoint_tag == LIVE_ALERT_CHECKPOINT_G1
+            and pm_decision_in_state in valid_pm_decisions
+            and merged_state.get("prematch_alert_side") not in ("home", "away")
+        )
+        if needs_pm_side_fallback and hasattr(self.repository, "list_rule_evaluations"):
+            prefetched_evals = await asyncio.to_thread(
+                self.repository.list_rule_evaluations,
+                [const_id],
+            )
+
+        goal_events_for_eval: Optional[List[Dict[str, Any]]] = (
+            [{"const_id": const_id, "goal_number": 1, "minute_scored": int(first_goal_minute)}]
+            if first_goal_minute is not None
+            else None
+        )
+
+        portfolio = evaluate_live_alert_portfolio(
+            match=match,
+            checkpoint_tag=checkpoint_tag,
+            snapshots=snapshots,
+            mode=live_mode,
+            goal_events=goal_events_for_eval,
+            tracking_state=merged_state,
+            existing_rule_evaluations=prefetched_evals,
+            prior_live_m20_alert=merged_state.get("live_alert_summary_m20"),
+        )
+
+        if not portfolio.signals:
+            _mark_cp_evaluated()
+            return
+
+        existing_evals: List[Dict[str, Any]]
+        if prefetched_evals is not None:
+            existing_evals = prefetched_evals
+        elif hasattr(self.repository, "list_rule_evaluations"):
+            existing_evals = await asyncio.to_thread(
+                self.repository.list_rule_evaluations,
+                [const_id],
+            )
+        else:
+            existing_evals = []
+
+        # Crash-recovery: restore prior LIVE_M20 summary on GOAL_1_INSTANT if missing from RAM
+        if (
+            checkpoint_tag == LIVE_ALERT_CHECKPOINT_G1
+            and portfolio.prior_live_m20_alert is None
+            and existing_evals
+        ):
+            recovered_m20 = recover_prior_live_m20_summary(
+                tracking_state=merged_state,
+                existing_rule_evaluations=existing_evals,
+            )
+            if recovered_m20 is not None:
+                portfolio.attach_prior_live_m20_alert(recovered_m20)
+
+        # MANDATE #5: STRICT per-checkpoint Layer-2 idempotency guard!
+        prior_sent_row = next(
+            (
+                row
+                for row in existing_evals
+                if str(row.get("triggered_checkpoint") or "") == checkpoint_tag
+                and isinstance(row.get("analysis_factors"), dict)
+                and bool(row["analysis_factors"].get("telegram_sent"))
+            ),
+            None,
+        )
+        already_sent_tg = prior_sent_row is not None
+
+        if portfolio.should_send_telegram:
+            if already_sent_tg and prior_sent_row is not None:
+                pf = prior_sent_row["analysis_factors"]
+                portfolio.apply_telegram_delivery_metadata(
+                    telegram_sent=True,
+                    telegram_message_id=pf.get("telegram_message_id"),
+                    telegram_chat_id=pf.get("telegram_chat_id"),
+                    telegram_sent_at=pf.get("telegram_sent_at"),
+                    telegram_error=None,
+                )
+            else:
+                await self.notifier.send_live_portfolio_alert_async(portfolio)
+        else:
+            portfolio.apply_telegram_delivery_metadata(telegram_sent=False)
+
+        await asyncio.to_thread(
+            persist_live_portfolio_evaluations_idempotent,
+            self.repository,
+            portfolio,
+            existing_evals,
+            evaluated_at,
+        )
+
+        any_tg_sent = already_sent_tg or any(
+            bool(sig.analysis_factors.get("telegram_sent")) for sig in portfolio.signals
+        )
+        _mark_cp_evaluated()
+
+        live_rules = list(merged_state.get("live_alert_rules") or [])
+        for r_name in portfolio.triggered_rules:
+            if r_name not in live_rules:
+                live_rules.append(r_name)
+        merged_state["live_alert_rules"] = live_rules
+
+        sent_cps = list(merged_state.get("live_telegram_sent_checkpoints") or [])
+        if any_tg_sent and checkpoint_tag not in sent_cps:
+            sent_cps.append(checkpoint_tag)
+        if sent_cps:
+            merged_state["live_telegram_sent_checkpoints"] = sent_cps
+
+        if checkpoint_tag == LIVE_ALERT_CHECKPOINT_M20:
+            m20_sum = portfolio.to_m20_summary_dict(telegram_sent=any_tg_sent)
+            if m20_sum is not None:
+                merged_state["live_alert_summary_m20"] = m20_sum
+
+        logger.info(
+            "Evaluated LIVE alerts for const_id=%d (%s, mode=%s): decision=%s rules=%s options=%s telegram_sent=%s",
+            const_id,
+            checkpoint_tag,
+            live_mode,
+            portfolio.decision,
+            portfolio.triggered_rules,
+            portfolio.matched_options,
             any_tg_sent,
         )
 
@@ -583,12 +812,24 @@ class CheckpointTrackerWorker:
                     is_halftime=is_halftime,
                 )
 
+                first_goal_minute: Optional[int] = (
+                    int(existing_raw["first_goal_minute"])
+                    if existing_raw.get("first_goal_minute") is not None
+                    else None
+                )
                 for ge in goal_events:
                     await asyncio.to_thread(
                         self.repository.insert_goal_event, {"const_id": const_id, **ge}
                     )
+                    if (
+                        int(ge.get("goal_number") or 0) == 1
+                        and ge.get("minute_scored") is not None
+                        and first_goal_minute is None
+                    ):
+                        first_goal_minute = int(ge["minute_scored"])
 
                 local_triggered = 0
+                captured_live_alert_tags: List[str] = []
                 for tag in due_tags:
                     is_instant = tag.endswith("_INSTANT")
                     try:
@@ -602,6 +843,8 @@ class CheckpointTrackerWorker:
                         if saved:
                             state.mark_checkpoint_completed(tag)
                             local_triggered += 1
+                            if tag in LIVE_ALERT_EVAL_CHECKPOINTS:
+                                captured_live_alert_tags.append(tag)
                         else:
                             state._cancel_checkpoint(tag)
                     except Exception as exc:
@@ -615,8 +858,28 @@ class CheckpointTrackerWorker:
                 state.check_and_finalize_cutoff(match_minute)
 
                 merged_state: Dict[str, Any] = {**existing_raw, **state.to_dict()}
+                if first_goal_minute is not None:
+                    merged_state["first_goal_minute"] = first_goal_minute
                 if state.status == "awaiting_ft":
                     merged_state.update(self._finalize_live_completeness(state))
+
+                for alert_tag in captured_live_alert_tags:
+                    try:
+                        await self._evaluate_and_dispatch_live_alerts(
+                            match=fresh,
+                            state=state,
+                            checkpoint_tag=alert_tag,
+                            merged_state=merged_state,
+                            evaluated_at=datetime.now(timezone.utc),
+                            first_goal_minute=first_goal_minute,
+                        )
+                    except Exception as eval_exc:
+                        logger.warning(
+                            "Isolated live alert evaluation error for const_id=%d (%s): %s",
+                            const_id,
+                            alert_tag,
+                            eval_exc,
+                        )
 
                 await asyncio.to_thread(
                     self.repository.update_match_state,

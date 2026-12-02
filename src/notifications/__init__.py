@@ -10,7 +10,10 @@ if TYPE_CHECKING:
         TelegramChatCandidate,
         TelegramNotifier,
         TelegramSendResult,
+        build_sample_test_live_portfolio_result,
         build_sample_test_portfolio_result,
+        format_live_alert_html,
+        format_live_portfolio_telegram_html,
         format_prematch_alert_html,
         validate_telegram_html,
     )
@@ -20,7 +23,10 @@ __all__ = [
     "TelegramChatCandidate",
     "TelegramNotifier",
     "TelegramSendResult",
+    "build_sample_test_live_portfolio_result",
     "build_sample_test_portfolio_result",
+    "format_live_alert_html",
+    "format_live_portfolio_telegram_html",
     "format_prematch_alert_html",
     "validate_telegram_html",
 ]

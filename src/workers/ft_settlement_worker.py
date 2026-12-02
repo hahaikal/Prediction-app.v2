@@ -1276,7 +1276,10 @@ class FTSettlementWorker:
                 is_backfill=False,
             )
 
-            if source == "1xbet_fallback" and updated_state.get("prematch_alert_rules"):
+            if source == "1xbet_fallback" and (
+                updated_state.get("prematch_alert_rules")
+                or updated_state.get("live_alert_rules")
+            ):
                 updated_state["rule_settlement_deferred"] = (
                     "awaiting_verified_external_api_ft"
                 )

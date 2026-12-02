@@ -70,6 +70,63 @@ def _parse_bounded_timeout_env(raw_value: Optional[str], default: float = 8.0) -
     return min(8.0, max(1.0, val))
 
 
+_LIVE_MODE_OPSI_B_AND_D_ALIASES: frozenset[str] = frozenset(
+    {
+        "OPSI_B_AND_D",
+        "OPSI_B",
+        "BOTH",
+        "B_AND_D",
+        "BD",
+        "B+D",
+        "ALL",
+        "OPSI_B+D",
+        "OPSI_B_D",
+    }
+)
+_LIVE_MODE_OPSI_D_ONLY_ALIASES: frozenset[str] = frozenset(
+    {
+        "OPSI_D_ONLY",
+        "OPSI_D",
+        "D_ONLY",
+        "D",
+        "S06_ONLY",
+        "LIVE_S06_ONLY",
+        "LIVE_S06",
+    }
+)
+_LIVE_MODE_DISABLED_ALIASES: frozenset[str] = frozenset(
+    {"DISABLED", "OFF", "NONE", "FALSE", "0", "NO"}
+)
+
+
+def parse_telegram_live_mode(
+    raw_value: Optional[str], default: str = "OPSI_B_AND_D"
+) -> str:
+    """
+    Normalize `TELEGRAM_LIVE_MODE` (case-insensitive) to one of the 3 canonical values:
+      - `"OPSI_B_AND_D"` (default): Live Opsi B + Opsi D (`LIVE_S06`, `LIVE_M03`, `LIVE_M02`)
+      - `"OPSI_D_ONLY"`           : Live Opsi D only (`LIVE_S06` on `GOAL_1_INSTANT`)
+      - `"DISABLED"`              : Disable live alert evaluation & Telegram dispatch
+    """
+    if raw_value is None:
+        return default
+    cleaned = raw_value.strip().upper()
+    if not cleaned:
+        return default
+    if cleaned in _LIVE_MODE_OPSI_B_AND_D_ALIASES:
+        return "OPSI_B_AND_D"
+    if cleaned in _LIVE_MODE_OPSI_D_ONLY_ALIASES:
+        return "OPSI_D_ONLY"
+    if cleaned in _LIVE_MODE_DISABLED_ALIASES:
+        return "DISABLED"
+    logger.warning(
+        "Invalid TELEGRAM_LIVE_MODE value %r; falling back safely to %s.",
+        raw_value,
+        default,
+    )
+    return default
+
+
 @dataclass(frozen=True)
 class AppConfig:
     """Centralized application configuration loaded from environment variables."""
@@ -97,12 +154,13 @@ class AppConfig:
     ft_settlement_delay_minutes: int = 130
     fuzzy_match_threshold: float = 75.0
     min_prematch_lead_minutes: int = 300
-    min_events_count: int = 200
+    min_events_count: int = 350
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     telegram_thread_id: Optional[int] = None
     telegram_alerts_enabled: bool = True
     telegram_timeout_sec: float = 8.0
+    telegram_live_mode: str = "OPSI_B_AND_D"
 
     @property
     def is_telegram_ready(self) -> bool:
@@ -112,6 +170,11 @@ class AppConfig:
             and self.telegram_bot_token.strip()
             and self.telegram_chat_id.strip()
         )
+
+    @property
+    def is_telegram_live_enabled(self) -> bool:
+        """Return `True` when live alert evaluation is active (`telegram_live_mode != 'DISABLED'`)."""
+        return parse_telegram_live_mode(self.telegram_live_mode) != "DISABLED"
 
     @classmethod
     def from_env(cls, env_file: Optional[str | Path] = None) -> "AppConfig":
@@ -132,6 +195,10 @@ class AppConfig:
             load_dotenv(resolved_env)
         domain = os.getenv("ONEXBET_DOMAIN", "https://1xbetjap.com").rstrip("/")
         proxy = os.getenv("PROXY_URL", "").strip() or None
+        raw_live_mode = (
+            (os.getenv("TELEGRAM_LIVE_MODE") or "").strip()
+            or (os.getenv("LIVE_TELEGRAM_ALERT_MODE") or "").strip()
+        )
         return cls(
             onexbet_domain=domain,
             proxy_url=proxy,
@@ -156,7 +223,7 @@ class AppConfig:
             ft_settlement_delay_minutes=int(os.getenv("FT_SETTLEMENT_DELAY_MINUTES", "130")),
             fuzzy_match_threshold=float(os.getenv("FUZZY_MATCH_THRESHOLD", "75.0")),
             min_prematch_lead_minutes=int(os.getenv("MIN_PREMATCH_LEAD_MINUTES", "300")),
-            min_events_count=int(os.getenv("MIN_EVENTS_COUNT", "200")),
+            min_events_count=int(os.getenv("MIN_EVENTS_COUNT", "350")),
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
             telegram_thread_id=_parse_optional_int_env(
@@ -167,5 +234,8 @@ class AppConfig:
             ),
             telegram_timeout_sec=_parse_bounded_timeout_env(
                 os.getenv("TELEGRAM_TIMEOUT_SEC"), default=8.0
+            ),
+            telegram_live_mode=parse_telegram_live_mode(
+                raw_live_mode, default="OPSI_B_AND_D"
             ),
         )

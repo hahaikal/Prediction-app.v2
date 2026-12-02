@@ -32,6 +32,24 @@ from html.parser import HTMLParser
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from src.config import AppConfig
+from src.rules.live_alert_rules import (
+    CAUTION_OPPOSITE_TO_PREMATCH_ALERT,
+    CAUTION_OPPOSITE_TO_PRIOR_M20,
+    HISTORICAL_LIVE_RULE_BENCHMARKS,
+    LIVE_ALERT_CHECKPOINT_G1,
+    LIVE_ALERT_CHECKPOINT_M20,
+    LIVE_MODE_OPSI_B_AND_D,
+    OPTION_OPSI_B,
+    OPTION_OPSI_D,
+    RULE_NAME_LIVE_M02,
+    RULE_NAME_LIVE_M03,
+    RULE_NAME_LIVE_S06,
+    SUB_TRIGGER_LIVE_M06,
+    SUB_TRIGGER_LIVE_M07,
+    LivePortfolioEvaluationResult,
+    compute_execution_price_guardrails,
+    evaluate_live_alert_portfolio,
+)
 from src.rules.prematch_alert_rules import (
     CAUTION_BALANCED_FLAT_VIG,
     CAUTION_EQUAL_SYM_TRIGGER,
@@ -120,6 +138,16 @@ def _fmt_signed_hdp(value: Optional[float]) -> str:
     if abs(v) <= 1e-9:
         return "0.00"
     return f"{v:+.2f}"
+
+
+def _fmt_signed_4dp(value: Optional[float]) -> str:
+    """Format 4-decimal dislocation/RoM value cleanly without `+0.0000` / `-0.0000`."""
+    if value is None:
+        return "-"
+    v = float(value)
+    if abs(v) <= 1e-9:
+        return "0.0000"
+    return f"{v:+.4f}"
 
 
 # =============================================================================
@@ -409,6 +437,370 @@ def format_prematch_alert_html(
     )
     validate_telegram_html(rendered)
     return rendered
+
+
+# =============================================================================
+# Indonesian Live Telegram Alert Card Formatter (Opsi B & Opsi D)
+# =============================================================================
+
+
+def _render_live_card_with_field_limit(
+    portfolio: LivePortfolioEvaluationResult,
+    *,
+    is_test_alert: bool,
+    max_field_chars: int,
+) -> str:
+    """Render Indonesian HTML card for Live Opsi B & Opsi D with bounded field lengths."""
+    if not portfolio.should_send_telegram or portfolio.primary_signal is None:
+        raise ValueError(
+            f"Cannot render Live Telegram alert card for non-sendable decision={portfolio.decision!r}"
+        )
+
+    primary = portfolio.primary_signal
+    factors = primary.analysis_factors
+
+    home_raw = _truncate_plain(factors.get("home_team") or "-", max_field_chars)
+    away_raw = _truncate_plain(factors.get("away_team") or "-", max_field_chars)
+    league_raw = _truncate_plain(factors.get("league_name") or "-", max_field_chars)
+    country_raw = _truncate_plain(factors.get("country_name") or "", max(20, max_field_chars // 2))
+
+    side = str(portfolio.predicted_side or primary.predicted_side).lower()
+    picked_team_raw = home_raw if side == "home" else away_raw
+
+    line_home = (
+        portfolio.line_at_trigger_home
+        if portfolio.line_at_trigger_home is not None
+        else float(primary.line_at_trigger)
+    )
+    picked_hdp = (
+        portfolio.picked_side_handicap
+        if portfolio.picked_side_handicap is not None
+        else compute_picked_side_handicap(line_home, side)
+    )
+    odds_trig = (
+        portfolio.odds_at_trigger
+        if portfolio.odds_at_trigger is not None
+        else float(primary.odds_at_trigger)
+    )
+
+    guardrails = portfolio.execution_guardrails or compute_execution_price_guardrails(
+        picked_side_handicap=picked_hdp,
+        odds_at_trigger=odds_trig,
+        primary_rule_name=primary.rule_name,
+    )
+
+    cp_tag = str(portfolio.checkpoint_tag or primary.triggered_checkpoint)
+    sh = portfolio.score_home if portfolio.score_home is not None else int(factors.get("score_home") or 0)
+    sa = portfolio.score_away if portfolio.score_away is not None else int(factors.get("score_away") or 0)
+    match_min = portfolio.match_minute if portfolio.match_minute is not None else factors.get("match_minute")
+    min_disp = f"{int(match_min)}'" if match_min is not None else "Live"
+
+    ko_str, day_id = _format_kickoff_wib_display(
+        kickoff_wib=factors.get("kickoff_wib"),
+        kickoff_ts=factors.get("kickoff_ts"),
+        weekday_wib_id=factors.get("weekday_wib_id"),
+    )
+    day_type = str(factors.get("day_type") or "-")
+    day_type_id = (
+        "Akhir Pekan"
+        if day_type == "weekend"
+        else ("Hari Kerja" if day_type == "normal_day" else day_type)
+    )
+
+    has_s06 = RULE_NAME_LIVE_S06 in portfolio.triggered_rules
+    matched_options = list(
+        portfolio.matched_options
+        or ([OPTION_OPSI_D, OPTION_OPSI_B] if has_s06 else [OPTION_OPSI_B])
+    )
+    is_confluence = portfolio.decision == PORTFOLIO_DECISION_SAME_SIDE_CONFLUENCE
+
+    lines: List[str] = []
+    if is_test_alert:
+        lines.append("🧪 <b>[PESAN UJI COBA LIVE / TEST ALERT]</b>")
+
+    # Block 1: Header, Option Badge, Tier, & Honest QA Label
+    if is_confluence:
+        lines.append(
+            f"✨ <b>LIVE DOUBLE CONFLUENCE [OPSI D &amp; B]</b> 💎 "
+            f"<i>({_esc(cp_tag)} · {_esc(min_disp)})</i>"
+        )
+    elif has_s06:
+        lines.append(
+            f"💎 <b>LIVE ULTRA-SNIPER [OPSI D &amp; B] — BUY THE DIP "
+            f"({_esc(cp_tag)} · {_esc(min_disp)})</b>"
+        )
+    elif primary.rule_name == RULE_NAME_LIVE_M03:
+        lines.append(
+            f"🔥 <b>LIVE ELITE SNIPER [OPSI B] — FADE DISLOKASI "
+            f"({_esc(cp_tag)} · {_esc(min_disp)})</b>"
+        )
+    else:
+        lines.append(
+            f"🔥 <b>LIVE ELITE SNIPER [OPSI B] — FADE DISLOKASI PASCA-GOL "
+            f"({_esc(cp_tag)} · {_esc(min_disp)})</b>"
+        )
+
+    tier_badge = portfolio.tier_badge or str(factors.get("tier_label") or primary.rule_name)
+    lines.append(f"🏷️ <b>Tier:</b> <code>{_esc(tier_badge)}</code>")
+
+    label_tags: List[str] = []
+    if is_confluence:
+        label_tags.extend(["LOW SAMPLE", "CONFLUENCE N=2", "LATENCY SENSITIVE POST-GOAL"])
+    elif has_s06:
+        label_tags.append("LOW SAMPLE")
+        if portfolio.sub_triggers:
+            label_tags.append("REFINED FILTER")
+        label_tags.append("LATENCY SENSITIVE POST-GOAL")
+    elif primary.rule_name == RULE_NAME_LIVE_M03:
+        label_tags.extend(["REFINED FILTER", "EXPLORATORY DATA-MINED", "HUMAN-STABLE"])
+    else:
+        label_tags.extend(
+            ["LOW SAMPLE OOS", "REFINED FILTER", "EXPLORATORY DATA-MINED", "LATENCY SENSITIVE POST-GOAL"]
+        )
+    lines.append(f"⚠️ <b>Label:</b> <code>[{_esc(' · '.join(label_tags))}]</code>")
+
+    # Block 2: Match Identity & Live Status
+    lines.append("")
+    league_display = (
+        f"{country_raw} — {league_raw}"
+        if country_raw and country_raw.lower() not in league_raw.lower()
+        else league_raw
+    )
+    lines.append(f"🏆 <b>Liga:</b> {_esc(league_display)}")
+    lines.append(f"⚽ <b>Laga:</b> <b>{_esc(home_raw)}</b> vs <b>{_esc(away_raw)}</b>")
+    lines.append(
+        f"⏱️ <b>Status Live:</b> Skor <b>{sh}-{sa}</b> (Menit <code>{_esc(min_disp)}</code>) | "
+        f"ID: <code>{int(portfolio.const_id)}</code>"
+    )
+    lines.append(
+        f"🕒 <b>Kickoff:</b> <code>{_esc(ko_str)}</code> WIB "
+        f"({_esc(day_id)} · {_esc(day_type_id)} <code>{_esc(day_type)}</code>)"
+    )
+
+    # Block 3: Pick (or Anti-Contradiction Wait Guard) & Live Line / Dislocation Formula A
+    lines.append("")
+    if guardrails.trigger_below_ideal_floor:
+        lines.append(
+            f"⏸️ <b>Aksi:</b> <b>TUNGGU ODDS NAIK &gt;= {guardrails.min_acceptable_odds:.2f}</b> "
+            f"pada <b>{_esc(picked_team_raw)} ({_fmt_signed_hdp(picked_hdp)})</b> "
+            f"<i>(Trigger @{odds_trig:.3f} sedang di bawah lantai kelayakan "
+            f"{guardrails.min_acceptable_odds:.2f}!)</i>"
+        )
+    else:
+        lines.append(
+            f"🎯 <b>Pilihan:</b> FOLLOW <b>{_esc(picked_team_raw)} ({_fmt_signed_hdp(picked_hdp)})</b> "
+            f"@ <b>{odds_trig:.3f}</b> <i>({_esc(cp_tag)})</i>"
+        )
+
+    market_source = str(factors.get("market_source") or "std_hdp")
+    margin_pct = factors.get("live_margin_pct")
+    margin_tier = str(factors.get("live_margin_tier") or "-")
+    pre10_line = factors.get("pre_10m_main_line_home")
+    pre10_bal = str(factors.get("pre_10m_main_balance_label") or "-")
+    margin_str = f"{float(margin_pct):.2f}%" if margin_pct is not None else "-"
+    lines.append(
+        f"📏 <b>Line Live:</b> Home <code>{_fmt_signed_hdp(line_home)}</code> "
+        f"(<code>{_esc(market_source)}</code> · vig <code>{_esc(margin_str)} [{_esc(margin_tier)}]</code>) | "
+        f"<b>Main 10M:</b> Home <code>{_fmt_signed_hdp(pre10_line)}</code> (<code>{_esc(pre10_bal)}</code>)"
+    )
+
+    l_rem = factors.get("live_rest_of_match_line_home")
+    l_exp = factors.get("expected_rem_line_linear_home")
+    disloc_h = factors.get("line_dislocation_home")
+    tau = factors.get("rem_time_fraction")
+    if l_rem is not None and l_exp is not None and disloc_h is not None and tau is not None:
+        lines.append(
+            f"📐 <b>Dislokasi Formula A:</b> RoM <code>{_fmt_signed_4dp(l_rem)}</code> vs "
+            f"Exp <code>{_fmt_signed_4dp(l_exp)}</code> "
+            f"(ΔDisloc Home: <code>{_fmt_signed_4dp(disloc_h)}</code> | τ=<code>{float(tau):.4f}</code>)"
+        )
+    elif l_rem is not None and tau is not None:
+        lines.append(
+            f"📐 <b>Dislokasi Formula A:</b> RoM <code>{_fmt_signed_4dp(l_rem)}</code> "
+            f"(PRE_10M tidak tersedia | τ=<code>{float(tau):.4f}</code>)"
+        )
+
+    # Block 4: 3-Zone Execution Price Guardrails
+    lines.append("")
+    lines.append("🛡️ <b>Pagar Harga Eksekusi (Wajib Disiplin):</b>")
+    lines.append(
+        f"   • <b>Zona Ideal (Line &gt;= {_fmt_signed_hdp(guardrails.picked_side_handicap)}):</b> "
+        f"Ambil jika odds <b>&gt;= {guardrails.min_acceptable_odds:.2f}</b>"
+    )
+    lines.append(
+        f"   • <b>Batas Geser -0.25 (Line {_fmt_signed_hdp(guardrails.min_acceptable_picked_handicap)}):</b> "
+        f"Hanya ambil jika kompensasi odds <b>&gt;= {guardrails.min_odds_at_min_line:.2f}</b>"
+    )
+    lines.append(
+        f"   • 🛑 <b>HARD STOP (JANGAN AMBIL):</b> Jika line "
+        f"<b>&lt;= {_fmt_signed_hdp(guardrails.hard_stop_picked_handicap)}</b> "
+        f"(geser &gt;= 0.50 bola) ATAU odds di bawah batas zona!"
+    )
+
+    # Block 5: Continuity Blocks (`PRE_10M` & `LIVE_M20`)
+    pm_ctx = portfolio.prematch_alert_context or {}
+    pm_rules = [str(r) for r in (pm_ctx.get("rules") or factors.get("prematch_alert_rules") or []) if r]
+    pm_rules_str = " + ".join(pm_rules) if pm_rules else "PRE_10M"
+    pm_side = pm_ctx.get("side") or factors.get("prematch_alert_side")
+    pm_side_label = "Home" if pm_side == "home" else ("Away" if pm_side == "away" else "-")
+    pm_line_h = pm_ctx.get("line_at_trigger_home")
+    if pm_line_h is None:
+        pm_line_h = factors.get("prematch_line_at_trigger_home")
+    pm_picked_hdp = (
+        compute_picked_side_handicap(float(pm_line_h), str(pm_side))
+        if pm_line_h is not None and pm_side in ("home", "away")
+        else None
+    )
+
+    continuity_lines: List[str] = []
+    if portfolio.prematch_continuity == "SAME_SIDE_BUY_THE_DIP":
+        hdp_bit = f" <code>{_fmt_signed_hdp(pm_picked_hdp)}</code>" if pm_picked_hdp is not None else ""
+        continuity_lines.append(
+            f"🔗 <b>Konteks Pre-Match (H-10M):</b> Searah <code>{_esc(pm_rules_str)}</code> "
+            f"({pm_side_label}{hdp_bit}) -&gt; Tertinggal <code>{sh}-{sa}</code> (Buy the Dip)"
+        )
+    elif portfolio.prematch_continuity == "SAME_SIDE":
+        continuity_lines.append(
+            f"🔗 <b>Konteks Pre-Match (H-10M):</b> Searah sinyal <code>{_esc(pm_rules_str)}</code> "
+            f"({pm_side_label})"
+        )
+    elif (
+        portfolio.prematch_continuity == "OPPOSITE_SIDE"
+        or CAUTION_OPPOSITE_TO_PREMATCH_ALERT in portfolio.advisory_cautions
+    ):
+        continuity_lines.append(
+            f"🚨 <b>PERINGATAN BERLAWANAN ARAH PRE-MATCH ALERT (H-10M):</b> "
+            f"<code>{CAUTION_OPPOSITE_TO_PREMATCH_ALERT}</code> — Sebelumnya "
+            f"<code>{_esc(pm_rules_str)}</code> memilih <b>{_esc(pm_side_label)}</b>; "
+            f"sinyal Live ini mem-fade dislokasi ke arah sebaliknya (kelola eksposur ketat)!"
+        )
+
+    prior_m20 = portfolio.prior_live_m20_alert
+    if isinstance(prior_m20, Mapping) and prior_m20.get("predicted_side") in ("home", "away"):
+        m20_rules = " + ".join(str(r) for r in (prior_m20.get("rules") or [RULE_NAME_LIVE_M03]))
+        m20_side = str(prior_m20["predicted_side"])
+        m20_side_label = "Home" if m20_side == "home" else "Away"
+        m20_hdp = prior_m20.get("picked_side_handicap")
+        m20_odds = prior_m20.get("odds_at_trigger")
+        m20_price = (
+            f"{m20_side_label} <code>{_fmt_signed_hdp(float(m20_hdp))} @ {float(m20_odds):.3f}</code>"
+            if m20_hdp is not None and m20_odds is not None
+            else m20_side_label
+        )
+        if (
+            portfolio.prior_live_m20_continuity == "OPPOSITE_SIDE"
+            or CAUTION_OPPOSITE_TO_PRIOR_M20 in portfolio.advisory_cautions
+        ):
+            continuity_lines.append(
+                f"⚠️ <b>PERINGATAN PEMBALIKAN ARAH DARI LIVE_M20:</b> "
+                f"<code>{CAUTION_OPPOSITE_TO_PRIOR_M20}</code> — Sebelumnya "
+                f"<code>{_esc(m20_rules)}</code> di <code>{LIVE_ALERT_CHECKPOINT_M20}</code> "
+                f"memilih {m20_price}. <i>Opsi B: JANGAN tambah eksposur baru secara membabi-buta!</i>"
+            )
+        else:
+            continuity_lines.append(
+                f"🔄 <b>Konteks Lintas-Checkpoint (Sinyal ke-2 Searah):</b> Sebelumnya "
+                f"<code>{_esc(m20_rules)}</code> di <code>{LIVE_ALERT_CHECKPOINT_M20}</code> "
+                f"({m20_price}). <i>Opsi B: batasi add-on maks +0.5u (total 1.0u-1.5u/laga); "
+                f"Opsi D: entri pertama penuh (1.0u).</i>"
+            )
+
+    if continuity_lines:
+        lines.append("")
+        lines.extend(continuity_lines)
+
+    # Footer: Active Rules, Matched Options, & Honest Historical Reference
+    rule_parts: List[str] = []
+    for sig in portfolio.signals:
+        subs = sig.analysis_factors.get("sub_triggers") or []
+        if subs:
+            rule_parts.append(f"{sig.rule_name}[{'+'.join(str(x) for x in subs)}]")
+        else:
+            rule_parts.append(sig.rule_name)
+
+    lines.append("")
+    lines.append(
+        f"📋 <b>Aturan Aktif:</b> <code>{_esc(' + '.join(rule_parts))}</code> | "
+        f"<b>Opsi:</b> <code>{_esc(', '.join(matched_options))}</code>"
+    )
+
+    hist = portfolio.historical_reference or factors.get("historical_reference") or {}
+    if is_confluence:
+        s06_ref = HISTORICAL_LIVE_RULE_BENCHMARKS[RULE_NAME_LIVE_S06]
+        m02_ref = HISTORICAL_LIVE_RULE_BENCHMARKS[RULE_NAME_LIVE_M02]
+        ci_c = hist.get("wilson_95_ci_all_pct") or [34.24, 100.0]
+        lines.append(
+            f"📊 <b>Ref Historis (ALL N=2.205):</b> Konfluensi <b>{float(hist.get('eff_wr_all_pct', 100.0)):.2f}%</b> "
+            f"(n={int(hist.get('n_decided_all', 2))}, ROI <code>{float(hist.get('roi_all_pct', 89.5)):+.2f}%</code>, "
+            f"95% CI <code>[{float(ci_c[0]):.2f}%, {float(ci_c[1]):.2f}%]</code>)"
+        )
+        lines.append(
+            f"   ↳ S06: ALL <b>{s06_ref['eff_wr_all_pct']:.2f}%</b> (n={s06_ref['n_decided_all']}, "
+            f"Holdout OOS <code>{s06_ref['holdout_oos']['eff_wr_pct']:.2f}%</code>, "
+            f"Pure Post-v3 OOS <code>{s06_ref['pure_post_v3_oos']['eff_wr_pct']:.2f}%</code>) | "
+            f"M02: ALL <b>{m02_ref['eff_wr_all_pct']:.2f}%</b> (n={m02_ref['n_decided_all']}, "
+            f"Holdout OOS <code>{m02_ref['holdout_oos']['eff_wr_pct']:.2f}%</code>, "
+            f"Pure Post-v3 OOS <code>{m02_ref['pure_post_v3_oos']['eff_wr_pct']:.2f}%</code>)"
+        )
+    elif hist:
+        ci = hist.get("wilson_95_ci_all_pct") or [0.0, 0.0]
+        ho = hist.get("holdout_oos") or {}
+        pv3 = hist.get("pure_post_v3_oos") or {}
+        lines.append(
+            f"📊 <b>Ref Historis (ALL N=2.205):</b> EffWR <b>{float(hist.get('eff_wr_all_pct', 0.0)):.2f}%</b> "
+            f"(n={int(hist.get('n_decided_all', 0))}, ROI <code>{float(hist.get('roi_all_pct', 0.0)):+.2f}%</code>, "
+            f"95% CI <code>[{float(ci[0]):.2f}%, {float(ci[1]):.2f}%]</code>)"
+        )
+        oos_line = (
+            f"   ↳ Holdout OOS: <b>{float(ho.get('eff_wr_pct', 0.0)):.2f}%</b> "
+            f"(n={int(ho.get('n_decided', 0))}, ROI <code>{float(ho.get('roi_pct', 0.0)):+.2f}%</code>) | "
+            f"Pure Post-v3 OOS: <b>{float(pv3.get('eff_wr_pct', 0.0)):.2f}%</b> "
+            f"(n={int(pv3.get('n_decided', 0))}, ROI <code>{float(pv3.get('roi_pct', 0.0)):+.2f}%</code>)"
+        )
+        parent_name = hist.get("parent_rule_name")
+        parent_wr = hist.get("parent_eff_wr_all_pct")
+        parent_n = hist.get("parent_n_decided_all")
+        if parent_name and parent_wr is not None and parent_n is not None:
+            oos_line += f" | Induk {_esc(parent_name)}: <b>{float(parent_wr):.2f}%</b> (n={int(parent_n)})"
+        lines.append(oos_line)
+
+    note_id = hist.get("note_id")
+    if note_id:
+        lines.append(f"ℹ️ <i>{_esc(_truncate_plain(note_id, max_field_chars * 2))}</i>")
+
+    return "\n".join(lines)
+
+
+def format_live_alert_html(
+    portfolio: LivePortfolioEvaluationResult,
+    *,
+    is_test_alert: bool = False,
+) -> str:
+    """
+    Format a `LivePortfolioEvaluationResult` into a mobile-friendly Bahasa Indonesia
+    Telegram HTML card (`<= 4096` chars, strict `html.escape` on all dynamic strings).
+    """
+    for max_field in (240, 120, 60, 30):
+        rendered = _render_live_card_with_field_limit(
+            portfolio,
+            is_test_alert=is_test_alert,
+            max_field_chars=max_field,
+        )
+        if len(rendered) <= MAX_TELEGRAM_HTML_LENGTH:
+            validate_telegram_html(rendered)
+            return rendered
+
+    rendered = _render_live_card_with_field_limit(
+        portfolio,
+        is_test_alert=is_test_alert,
+        max_field_chars=16,
+    )
+    validate_telegram_html(rendered)
+    return rendered
+
+
+# Alias matching stage-4 integration naming convention
+format_live_portfolio_telegram_html = format_live_alert_html
 
 
 # =============================================================================
@@ -763,6 +1155,59 @@ class TelegramNotifier:
             is_test_alert=is_test_alert,
         )
 
+    def send_live_portfolio_alert(
+        self,
+        portfolio: LivePortfolioEvaluationResult,
+        *,
+        is_test_alert: bool = False,
+    ) -> TelegramSendResult:
+        """
+        Format and send at most 1 Telegram HTML alert for a Live checkpoint portfolio,
+        stamping delivery metadata onto `portfolio.signals[*].analysis_factors`.
+        """
+        if not portfolio.should_send_telegram or portfolio.primary_signal is None:
+            portfolio.apply_telegram_delivery_metadata(telegram_sent=False)
+            return TelegramSendResult(sent=False, dry_run=True, attempts=0)
+
+        try:
+            html_card = format_live_alert_html(portfolio, is_test_alert=is_test_alert)
+        except Exception as fmt_exc:
+            err_str = f"format_error: {fmt_exc}"
+            logger.warning(
+                "Failed formatting Live Telegram alert for const_id=%d (%s): %s",
+                portfolio.const_id,
+                portfolio.checkpoint_tag,
+                err_str,
+            )
+            portfolio.apply_telegram_delivery_metadata(
+                telegram_sent=False,
+                telegram_error=err_str,
+            )
+            return TelegramSendResult(sent=False, dry_run=False, attempts=0, error=err_str)
+
+        res = self.send_html_message(html_card)
+        portfolio.apply_telegram_delivery_metadata(
+            telegram_sent=res.sent,
+            telegram_message_id=res.message_id,
+            telegram_chat_id=res.chat_id,
+            telegram_sent_at=res.sent_at,
+            telegram_error=res.error,
+        )
+        return res
+
+    async def send_live_portfolio_alert_async(
+        self,
+        portfolio: LivePortfolioEvaluationResult,
+        *,
+        is_test_alert: bool = False,
+    ) -> TelegramSendResult:
+        """Non-blocking async wrapper running `send_live_portfolio_alert` inside `asyncio.to_thread`."""
+        return await asyncio.to_thread(
+            self.send_live_portfolio_alert,
+            portfolio,
+            is_test_alert=is_test_alert,
+        )
+
     # -------------------------------------------------------------------------
     # Onboarding / Inspection Helpers (`getMe` & `getUpdates` for `--get-chat-id`)
     # -------------------------------------------------------------------------
@@ -948,6 +1393,71 @@ def build_sample_test_portfolio_result() -> PortfolioEvaluationResult:
     return evaluate_prematch_alert_portfolio_from_record(sample_record)
 
 
+def build_sample_test_live_portfolio_result() -> LivePortfolioEvaluationResult:
+    """
+    Construct a realistic synthetic live match (`GOAL_1_INSTANT`) triggering
+    `LIVE_S06[LIVE_M07_TIER_5_7 + LIVE_M06_WEEKEND]` (`💎 LIVE ULTRA-SNIPER [OPSI D & B]`)
+    for `--send-test-live` CLI verification.
+    """
+    sample_match: Dict[str, Any] = {
+        "const_id": 999000202,
+        "league_name": "Premier League (Simulasi Uji Live)",
+        "country_name": "England",
+        "home_team": "Brighton & Hove Albion",
+        "away_team": "Arsenal FC",
+        "kickoff_ts": "2026-11-29T13:00:00+00:00",
+        "events_count": 1240,
+    }
+    sample_snapshots: List[Dict[str, Any]] = [
+        {
+            "const_id": 999000202,
+            "checkpoint_tag": "PRE_10M",
+            "phase": "pre_match",
+            "captured_at": "2026-11-29T12:50:00+00:00",
+            "market_source": "std_hdp",
+            "handicap_line": 0.50,
+            "odds_home": 1.88,
+            "odds_away": 1.92,
+            "odds_diff": 0.04,
+            "margin_pct": 5.28,
+            "is_main_balanced": True,
+            "market_balance_label": "balanced",
+        },
+        {
+            "const_id": 999000202,
+            "checkpoint_tag": LIVE_ALERT_CHECKPOINT_G1,
+            "phase": "live",
+            "captured_at": "2026-11-29T13:29:00+00:00",
+            "match_minute": 29,
+            "score_home": 0,
+            "score_away": 1,
+            "market_source": "asian_hdp",
+            "handicap_line": 1.25,
+            "odds_home": 1.91,
+            "odds_away": 1.87,
+            "odds_diff": 0.04,
+            "margin_pct": 5.83,
+            "is_main_balanced": True,
+            "market_balance_label": "balanced",
+        },
+    ]
+    sample_state: Dict[str, Any] = {
+        "prematch_alert_evaluated": True,
+        "prematch_alert_decision": "SINGLE_SIGNAL",
+        "prematch_alert_rules": ["V3_OVR_E5"],
+        "prematch_alert_side": "home",
+        "prematch_line_at_trigger_home": 0.50,
+        "prematch_odds_at_trigger": 1.72,
+    }
+    return evaluate_live_alert_portfolio(
+        match=sample_match,
+        checkpoint_tag=LIVE_ALERT_CHECKPOINT_G1,
+        snapshots=sample_snapshots,
+        mode=LIVE_MODE_OPSI_B_AND_D,
+        tracking_state=sample_state,
+    )
+
+
 def _run_get_chat_id_cli(notifier: TelegramNotifier) -> int:
     """Execute `--get-chat-id` workflow and print copy-pasteable `.env` lines."""
     if not notifier.bot_token:
@@ -1032,12 +1542,51 @@ def _run_send_test_cli(notifier: TelegramNotifier, preview_only: bool = False) -
     return 1
 
 
+def _run_send_test_live_cli(
+    notifier: TelegramNotifier,
+    preview_only: bool = False,
+) -> int:
+    """
+    Execute `--send-test-live` workflow (`🧪 [PESAN UJI COBA LIVE / TEST ALERT]`).
+    Falls back cleanly to safe dry-run preview (exit code `0`) when credentials are empty.
+    """
+    sample_live = build_sample_test_live_portfolio_result()
+    card_html = format_live_alert_html(sample_live, is_test_alert=True)
+
+    if preview_only or not notifier.bot_token or not notifier.chat_id:
+        mode_note = (
+            "PREVIEW"
+            if preview_only
+            else "SAFE DRY-RUN (TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID kosong — 0 panggilan HTTP)"
+        )
+        print(f"=== {mode_note} KARTU HTML LIVE TELEGRAM ===\n")
+        print(card_html)
+        print(f"\n(Panjang karakter: {len(card_html)} / {MAX_TELEGRAM_HTML_LENGTH})")
+        return 0
+
+    res = notifier.send_live_portfolio_alert(sample_live, is_test_alert=True)
+    if res.sent:
+        print(
+            f"✅ Pesan uji coba LIVE berhasil dikirim ke Telegram!\n"
+            f"   chat_id    : {res.chat_id}\n"
+            f"   message_id : {res.message_id}\n"
+            f"   sent_at    : {res.sent_at}"
+        )
+        return 0
+
+    print(
+        f"❌ Gagal mengirim pesan uji coba LIVE ke Telegram (status={res.status_code}, attempts={res.attempts}):\n"
+        f"   {res.error}"
+    )
+    return 1
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI entry point for `python3 -m src.notifications.telegram_notifier`."""
     parser = argparse.ArgumentParser(
         prog="python3 -m src.notifications.telegram_notifier",
         description=(
-            "Utilitas Setup & Uji Coba Bot Telegram untuk Notifikasi Sinyal Pre-Match (PRE_10M)."
+            "Utilitas Setup & Uji Coba Bot Telegram untuk Notifikasi Sinyal Pre-Match (PRE_10M) & Live (Opsi B & D)."
         ),
     )
     parser.add_argument(
@@ -1048,7 +1597,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--send-test",
         action="store_true",
-        help="Kirim 1 kartu sinyal contoh berlabel [PESAN UJI COBA / TEST ALERT] ke TELEGRAM_CHAT_ID.",
+        help="Kirim 1 kartu sinyal Pre-Match contoh berlabel [PESAN UJI COBA / TEST ALERT] ke TELEGRAM_CHAT_ID.",
+    )
+    parser.add_argument(
+        "--send-test-live",
+        action="store_true",
+        help="Kirim/preview 1 kartu sinyal Live contoh berlabel [PESAN UJI COBA LIVE / TEST ALERT] (safe dry-run jika kredensial kosong).",
     )
     parser.add_argument(
         "--preview-only",
@@ -1075,7 +1629,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
 
     args = parser.parse_args(list(argv) if argv is not None else None)
-    if not (args.get_chat_id or args.send_test or args.preview_only):
+    if not (args.get_chat_id or args.send_test or args.send_test_live or args.preview_only):
         parser.print_help()
         return 0
 
@@ -1094,8 +1648,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if exit_code != 0:
             return exit_code
 
-    if args.send_test or args.preview_only:
-        exit_code = _run_send_test_cli(notifier, preview_only=bool(args.preview_only and not args.send_test))
+    if args.send_test or (args.preview_only and not args.send_test_live):
+        exit_code = _run_send_test_cli(
+            notifier, preview_only=bool(args.preview_only and not args.send_test)
+        )
+        if exit_code != 0:
+            return exit_code
+
+    if args.send_test_live:
+        exit_code = _run_send_test_live_cli(
+            notifier, preview_only=bool(args.preview_only)
+        )
 
     return exit_code
 
