@@ -1311,3 +1311,214 @@ Berbasis Formula A yang telah terverifikasi:
   - `22.465` checkpoint deduped (`66.785` baris odds; `1–3` baris per checkpoint; tepat `1` `is_main_balanced` per checkpoint; `0` pelanggaran no-vig; `live_stats_features` tersimpan 1x per checkpoint).
   - `3.417` `goal_events`, `prematch_summary` 3-titik + 4 flag alert Pre-Match, `16` segmen transisi `live_segments`, serta `post_goal_dynamics` (`goal_1` & `goal_2`).
 - **Mandat Egress:** Tahap 2 (`quant-modeler`), Tahap 3 (`backtester-qa`), dan Tahap 4 (`python-programmer`) **wajib bekerja 100% offline** dari `pipeline_state/dataset_live_full.json` (`0` query ulang ke Supabase).
+
+
+
+---
+
+## 13. Spesifikasi Variabel Runtime Real-Time (*Zero-Skew*), Audit Irisan Sinyal, & Kontrak Data Integrasi Sinyal Live Telegram — Opsi B & Opsi D (`data-analyst`)
+
+Bagian ini mendokumentasikan audit **100% offline** (nol query Supabase baru, nol modifikasi daemon aktif, sesuai instruksi eksplisit user untuk menggunakan dataset terakhir yang telah dianalisis: `pipeline_state/dataset_live_full.json` [`N = 2.205` laga `full_complete`] dan `pipeline_state/quant_live_results.json`) guna merancang fondasi variabel, struktur input *real-time zero train-serve skew*, pemetaan irisan/konflik sinyal, serta kontrak persistensi `public.rule_evaluations` & `matches.tracking_state` untuk **Integrasi Sinyal Live Telegram Opsi B & Opsi D**.
+
+---
+
+### A. Profil Empiris Eksak Opsi D (`LIVE_S06`) vs Opsi B (`LIVE_S06 + LIVE_M03 + LIVE_M02`) pada `dataset_live_full.json` (`N = 2.205`)
+
+#### 1. Hubungan Himpunan Hierarkis (`Opsi D ⊂ Opsi B`) & Klasifikasi Kejujuran QA
+- **Opsi D (`LIVE_S06` — *Pre-Match Valid Alert Buy-the-Dip*):**
+  - Strategi induk tunggal: **`LIVE_S06_g1_inst_pm_alert_trailing_dip`** pada checkpoint **`GOAL_1_INSTANT`** (`39` laga unik, `37` decided; kelas QA `LIVE_STRUCTURAL_OOS_CONFIRMED`, profil eksekusi `LATENCY_SENSITIVE_POST_GOAL`, flag `low_sample_warning = True`, `prematch_alert_dependency = True`).
+  - Memuat dua sub-varian *sniper* bersarang (**100% subset dari `LIVE_S06`**, diperlakukan sebagai **badge penguat / sub-trigger di dalam kartu `LIVE_S06`**, bukan alert duplikat terpisah):
+    - **`LIVE_M07_g1_inst_pm_alert_trailing_tier57`** (`LIVE_M07`, syarat tambahan `live_margin_tier in ('std_live_5_6', 'elevated_6_7')`): **`24` laga** (`23` decided, `84,78% EffWR` / `86,67% SubbetWR`, `+59,24% ROI`).
+    - **`LIVE_M06_g1_inst_pm_alert_trailing_wk`** (`LIVE_M06`, syarat tambahan `day_type == 'weekend'`): **`33` laga** (`31` decided, `82,26% EffWR` / `83,61% SubbetWR`, `+53,49% ROI`).
+    - Partisi saling lepas (*mutually exclusive*) di dalam `39` laga `LIVE_S06`:
+      1. `M06 ∩ M07` (`weekend` **DAN** `tier_5_7`): **`19` laga** (`18` decided, `17W / 0HW / 1P / 0HL / 1L`, **`94,44% EffWR` / `94,44% SubbetWR`**, **`+75,07% ROI`**; OOS `8/8 = 100,00% EffWR`!).
+      2. `M06 only` (`weekend` non-`tier_5_7`): **`14` laga**.
+      3. `M07 only` (`normal_day` + `tier_5_7`): **`5` laga**.
+      4. `S06 base only` (`normal_day` non-`tier_5_7`): **`1` laga** (`19 + 14 + 5 + 1 = 39` laga).
+- **Opsi B (`LIVE_S06 + LIVE_M03 + LIVE_M02` — *Portofolio Multi-Checkpoint Gabungan*):**
+  - Mencakup **100% dari Opsi D (`LIVE_S06 = 39` laga -> `Opsi D ⊂ Opsi B` secara mutlak)**, ditambah dua strategi dislokasi pasar live dengan filter `live_margin_tier in ('std_live_5_6', 'elevated_6_7')` (kelas QA `LIVE_EXPLORATORY_DATA_MINED`, wajib membawa flag kejujuran `overfit_risk_warning = True` & `data_snooping_warning = True`):
+    - **`LIVE_M03_m20_fade_disloc030_dog_skew_t57`** pada checkpoint **`LIVE_M20`** (`65` laga, `63` decided; profil eksekusi **`HUMAN_STABLE`**, induk struktural `LIVE_S05`).
+    - **`LIVE_M02_g1_inst_fade_disloc030_min16_trail_t57`** pada checkpoint **`GOAL_1_INSTANT`** (`57` laga, `56` decided; profil eksekusi `LATENCY_SENSITIVE_POST_GOAL`, induk struktural `LIVE_S02`).
+  - Total sinyal mentah = `39 + 65 + 57 = 161` sinyal yang terpetakan ke tepat **`142` laga unik** (`39` laga Opsi D + **`103` laga inkremental murni `M03 ∪ M02`**; `0` dari `142` laga terdampak `has_live_score_reversal_anomaly`).
+
+#### 2. Tabel Ringkasan Metrik Presisi Lintas Split, Konsentrasi Liga, & Ketahanan Slippage (Formula A)
+| Strategi / Portofolio | `N (Dec)` Overall | `W/HW/P/HL/L` | `EffWR` (`SubbetWR`) | `ROI` (`Profit`) | Wilson `95% CI` (`MaxDD`) | `Disc` (`1.428`) `N(D) \| EffWR \| ROI` | `Holdout OOS` (`777`) `N(D) \| EffWR \| ROI` | `Pure Post-v3 OOS` (`691`) `N(D) \| EffWR \| ROI` | Slippage `-0.05` / `-0.25 Line` (`BE Slip`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`LIVE_S06` *(OPSI D)*** | **`39 (37)`** | `28/2/2/0/7` | **`78,38%`** (`80,56%`) | **`+47,35%`** (`+18,47u`) | `[62,80%, 88,61%]` (`2,00u`) | `21(21) \| 78,57% \| +50,74%` | **`18(16) \| 78,12% \| +43,40%`** | **`16(14) \| 82,14% \| +49,29%`** | `+43,63%` / `+33,46%` (`0,6368`) |
+| &nbsp;&nbsp;↳ Sub `LIVE_M07` *(`tier_5_7`)* | `24 (23)` | `19/1/1/0/3` | **`84,78%`** (`86,67%`) | **`+59,24%`** (`+14,22u`) | `[65,33%, 94,28%]` (`1,00u`) | `13(13) \| 80,77% \| +56,72%` | **`11(10) \| 90,00% \| +62,22%`** | **`10(9) \| 88,89% \| +59,19%`** | `+55,18%` / `+44,17%` (`0,7291`) |
+| &nbsp;&nbsp;↳ Sub `LIVE_M06` *(`weekend`)* | `33 (31)` | `25/1/2/0/5` | **`82,26%`** (`83,61%`) | **`+53,49%`** (`+17,65u`) | `[65,53%, 91,88%]` (`2,00u`) | `17(17) \| 82,35% \| +56,41%` | **`16(14) \| 82,14% \| +50,38%`** | **`14(12) \| 87,50% \| +58,12%`** | `+49,63%` / `+38,39%` (`0,6922`) |
+| &nbsp;&nbsp;↳ Sub `M06 ∩ M07` *(`wk+t57`)* | `19 (18)` | `17/0/1/0/1` | **`94,44%`** (`94,44%`) | **`+75,07%`** (`+14,26u`) | `[74,24%, 99,01%]` (`1,00u`) | `10(10) \| 90,00% \| +71,69%` | **`9(8) \| 100,00% \| +78,82%`** | **`8(7) \| 100,00% \| +77,11%`** | `+70,59%` / `+58,32%` (`0,8390`) |
+| **`LIVE_M03` *(`LIVE_M20`)*** | **`65 (63)`** | `45/2/2/2/14` | **`73,02%`** (`75,41%`) | **`+37,17%`** (`+24,16u`) | `[60,97%, 82,42%]` (`2,00u`) | `38(36) \| 73,61% \| +38,82%` | **`27(27) \| 72,22% \| +34,84%`** | `23(23) \| 67,39% \| +25,89%` | `+33,63%` / `+26,29%` (`0,5252`) |
+| **`LIVE_M02` *(`GOAL_1_INSTANT`)*** | **`57 (56)`** | `41/2/1/2/11` | **`75,00%`** (`77,78%`) | **`+42,56%`** (`+24,26u`) | `[62,31%, 84,48%]` (`2,055u`) | `40(39) \| 73,08% \| +37,91%` | **`17(17) \| 79,41% \| +53,48%`** | **`15(15) \| 76,67% \| +48,31%`** | `+38,87%` / `+34,10%` (`0,5775`) |
+| *Inkremental `Opsi B \ Opsi D`* | `103 (101)` | `75/3/2/3/20` | `75,74%` (`78,06%`) | `+42,46%` (`+43,74u`) | `[66,54%, 83,06%]` (`2,225u`) | `67(65) \| 73,85% \| +38,92%` | **`36(36) \| 79,17% \| +49,05%`** | `31(31) \| 75,81% \| +42,78%` | `+38,75%` / `+33,58%` (`0,5717`) |
+| **`OPSI B` *(Benchmark 1-Bet Prio)*** | **`142 (138)`** | `103/5/4/3/27` | **`76,45%`** (`78,73%`) | **`+43,80%`** (`+62,20u`) | `[68,71%, 82,75%]` (`3,35u`) | `88(86) \| 75,00% \| +41,74%` | **`54(52) \| 78,85% \| +47,17%`** | **`47(45) \| 77,78% \| +44,99%`** | `+40,09%` / `+33,55%` (`0,5896`) |
+| **`OPSI B` *(Chrono 1st-Trigger)*** | **`142 (137)`** | `99/5/5/4/29` | **`74,09%`** (`76,60%`) | **`+39,85%`** (`+56,59u`) | `[66,16%, 80,70%]` (`3,35u`) | `88(85) \| 73,53% \| +39,47%` | **`54(52) \| 75,00% \| +40,48%`** | `47(45) \| 73,33% \| +37,26%` | `+36,28%` / `+28,53%` (`0,5576`) |
+| **`OPSI B` *(Per-Checkpoint Alert)*** | **`159 (154)`** | `112/6/5/4/32` | **`74,68%`** (`77,18%`) | **`+40,94%`** (`+65,09u`) | `[67,26%, 80,89%]` (`4,35u`) | `97(94) \| 73,94% \| +39,98%` | **`62(60) \| 75,83% \| +42,43%`** | `54(52) \| 74,04% \| +39,05%` | `+37,32%` / `+30,05%` (`0,5660`) |
+
+- **Diversifikasi Liga & Kalender WIB:**
+  - **Opsi D (`LIVE_S06`, `N=39`):** tersebar pada **`37` liga unik** (`HHI = 0,0283`), `Leave-Top-2-Out ROI = +43,35%` (`N=36`), `LBDO ROI = +44,66%`, volume harian **`1–2` alert/hari** pada hari biasa (`6` laga total `normal_day`: `58,33% EffWR`, `+13,58% ROI`) dan **`2–19` alert/hari** pada akhir pekan (`33` laga `weekend`: `82,26% EffWR`, `+53,49% ROI`).
+  - **Opsi B (`N=142` laga unik):** tersebar pada **`108` liga unik** (`HHI = 0,0110`), `Leave-Top-2-Out ROI = +41,79%` (`N=136`), **`10/10` hari kalender WIB mencetak profit positif (`LBDO ROI = +36,20%`)**, stabil di kedua rezim kalender (`Weekend = 93(89)`, `77,53% EffWR`, `+45,67% ROI`; `Normal Day = 49(49)`, `74,49% EffWR`, `+40,27% ROI`), dengan volume harian rata-rata **`4–14` laga/hari** di hari kerja dan **`10–46` laga/hari** di puncak akhir pekan.
+
+---
+
+### B. Pemetaan Eksak Seluruh Kasus Irisan / Overlap & Urutan Kausalitas Waktu Nyata
+
+#### 1. Diagram Venn Lengkap Opsi B (`S06`, `M03`, `M02` — `142` Laga Unik, `161` Sinyal Mentah)
+| Kombinasi Strategi pada `1 const_id` | Checkpoint Terlibat | Jumlah Laga | `%` dari `142` | Hubungan Arah (`predicted_side`) | Keterangan Operasional |
+| :--- | :---: | ---: | ---: | :---: | :--- |
+| **`M03` saja** | `LIVE_M20` | **48** | `33,80%` | Tunggal | Alert tunggal `OPSI_B` di menit ~20 (`0-0`) |
+| **`M02` saja** | `GOAL_1_INSTANT` | **39** | `27,46%` | Tunggal | Alert tunggal `OPSI_B` pasca-gol ke-1 (`min >= 16`) |
+| **`S06` saja** *(termasuk sub-flag `M06`/`M07`)* | `GOAL_1_INSTANT` | **36** | `25,35%` | Tunggal | Alert tunggal `["OPSI_D", "OPSI_B"]` pasca-gol ke-1 |
+| **`S06 + M02`** *(Checkpoint Sama)* | `GOAL_1_INSTANT` | **2** | `1,41%` | **`2 / 2` SEARAH (`100%`)** | Konfluensi di titik & harga yang sama (`2W/0L`, `+89,50% ROI`) |
+| **`M03 + M02`** *(Lintas-Checkpoint)* | `LIVE_M20 -> GOAL_1_INSTANT` | **16** | `11,27%` | **`16 / 16` SEARAH (`100%`)** | `M20` terekam lebih dulu (`0-0`), lalu Favorit cetak gol `1-0` (`min 21–44`) |
+| **`M03 + S06`** *(Lintas-Checkpoint)* | `LIVE_M20 -> GOAL_1_INSTANT` | **1** | `0,70%` | **`1 / 1` SEARAH (`100%`)** | `cid=397949747`: `M20` menit `20` (`0-0`), lalu gol ke-1 menit `49` (`0-1`) |
+| **`M03 + S06 + M02`** *(Irisan 3 Arah)* | `LIVE_M20 + GOAL_1_INSTANT` | **0** | `0,00%` | — | `0` kejadian pada `N = 2.205` |
+| **Total Laga Unik Opsi B** | — | **142** | **100,00%** | **`19` Konfluensi Searah, `0` Konflik Arah** | `123` single + `19` same-side confluence = `142` laga |
+
+#### 2. Audit Kasus (a) — Irisan pada Checkpoint yang Sama (`GOAL_1_INSTANT`: `LIVE_S06 ∩ LIVE_M02`)
+- **Frekuensi Empiris:** Tepat **`2` pertandingan** (`0` konflik arah, `2/2` menang penuh = **`100,00% EffWR`**, **`+89,50% ROI`**, `+1,79u`; keduanya juga memenuhi `LIVE_M07` `tier_5_7`):
+  1. `const_id = 395676312` (*ML Vitebsk vs Slavia-Mozyr*, Belarus Premier League, `weekend`): `PRE_10M` memicu `V3_WK_E1` sisi `'away'`; pada `GOAL_1_INSTANT` (`min = 51`, skor `1-0`, `live_line = -2,25`, `disloc_home = -0,4917`, `margin = 6,98% [elevated_6_7]`), `S06` (+`M06`+`M07`) dan `M02` sama-sama memilih **FOLLOW `'away'` (`+2.25` perspektif Away / `line_at_trigger = -2.25` Home) @ `2.020`** -> FT `2-1` -> **`win` (`+1,020u`)**.
+  2. `const_id = 396877505` (*Madura United vs Persela Lamongan*, Indonesia League Cup, `normal_day`): `PRE_10M` memicu `V3_OVR_E5` sisi `'away'`; pada `GOAL_1_INSTANT` (`min = 27`, skor `1-0`, `live_line = -2,25`, `disloc_home = -0,7250`, `margin = 5,28% [std_live_5_6]`), `S06` (+`M07`) dan `M02` sama-sama memilih **FOLLOW `'away'` (`+2.25` Away / `-2.25` Home) @ `1.770`** -> FT `2-2` -> **`win` (`+0,770u`)**.
+- **Bukti Aljabar Ketidakmungkinan Konflik Arah (`0%` Mustahil Konflik di `GOAL_1_INSTANT`):**
+  - Pada `GOAL_1_INSTANT` yang tersinkronisasi (`sh != sa`), hanya ada satu tim tertinggal `trail = _opposite_side(leading_side)`.
+  - Predikat `LIVE_S06` mewajibkan `alert_side == trail` (`predicted_side = trail`), dan predikat `LIVE_M02` mewajibkan `fade_side == trail` (`predicted_side = trail`), dengan eksekusi keduanya pada `main_line` checkpoint `GOAL_1_INSTANT` yang sama.
+  - Dengan demikian, `LIVE_S06 ∩ LIVE_M02` **secara matematis 100% pasti searah (`predicted_side`, `line_at_trigger`, dan `odds_at_trigger` identik mutlak)** — wajib digabungkan menjadi **1 pesan Telegram konfluensi (`✨ LIVE DOUBLE CONFLUENCE: LIVE_S06 + LIVE_M02`)** berlabel `matched_options = ["OPSI_D", "OPSI_B"]`, sementara `public.rule_evaluations` tetap menyimpan `2` baris audit terpisah (`LIVE_S06` dan `LIVE_M02`).
+
+#### 3. Audit Kasus (b) — Irisan Lintas-Checkpoint (`LIVE_M20` [`M03`] vs `GOAL_1_INSTANT` [`S06` / `M02`]) & Kausalitas State Machine
+- **Bukti Invarian Urutan Waktu (`LIVE_M20` Selalu Mendahului `GOAL_1_INSTANT`):**
+  - Pada seluruh populasi `dataset_live_full.json`, terdapat **`709` pertandingan** yang memiliki kedua checkpoint `LIVE_M20` dan `GOAL_1_INSTANT`. Pada **`709 / 709` (`100,00%`)** pertandingan tersebut, `captured_at(LIVE_M20) < captured_at(GOAL_1_INSTANT)`!
+  - Mengapa tidak ada kasus `GOAL_1_INSTANT` terjadi sebelum `LIVE_M20`? Karena menurut aturan State Machine `MatchTrackingState._apply_goal_trigger_rules` (`src/engine/state_machine.py` baris `297–300`), setiap gol ke-1 yang terdeteksi pada Babak 1 sebelum `LIVE_M20` selesai direkam (`minute < 20` atau pada tick menit `20` saat skor sudah berubah) **langsung membatalkan `LIVE_M20` (`_cancel_checkpoint("LIVE_M20")`)**. *(Catatan 1 edge case populasi `cid = 396715177`: `LIVE_M20` terekam `0-0` pukul `10:24:25Z` lalu `GOAL_1_INSTANT` `1-0` baru terekam pukul `10:52:38Z` dengan `cp.match_minute = None` dan `first_goal_minute = 1`; tetap `captured_at(M20) < captured_at(G1)` dan tidak memicu `M03`/`S06`/`M02`).*
+- **Anatomi `17` Laga Irisan `M03 ∩ (S06 ∪ M02)` (`16` `M03 + M02` dan `1` `M03 + S06`):**
+  - **Urutan Waktu & Menit Gol ke-1:** **`17 / 17` (`100%`)** memiliki `captured_at(LIVE_M20) < captured_at(GOAL_1_INSTANT)` dan **`first_goal_minute >= 21`** (rentang menit gol ke-1: **`21'` s.d. `49'`**, **`0` kasus `< 20'`**).
+  - **Arah Sinyal:** **`17 / 17` (`100%`) SEARAH (`SAME_SIDE`, `0` konflik arah)**! Mekanisme mikrostrukturnya: pada menit `20` (`0-0`), `LIVE_M03` mem-fade dislokasi Favorit dengan memilih `pm_dog`; kemudian pada menit `21–49`, Favorit Pre-Match mencetak gol `1-0` sehingga `pm_dog` tertinggal `0-1` (`trail == pm_dog`) pada garis live yang kini bertambah murah `+0,50` s.d. `+1,25` bola bagi `pm_dog`, memicu `LIVE_M02` (`16` laga) atau `LIVE_S06` (`1` laga: `cid = 397949747` *Sportivo San Lorenzo II vs Sportivo Ameliano II*, `M03` Home `+1.75 @ 1.800` di `20'` -> `S06` Home `+1.75 @ 1.750` di `49'`, FT `1-2`, keduanya `win`).
+  - **Nasib Lengkap Seluruh `65` Laga `LIVE_M03` Pasca-Menit 20:** `23` laga tetap `0-0` melewati cutoff menit `50` (tanpa `GOAL_1_INSTANT`), `1` laga `GOAL_1_INSTANT` *unsynced* (`0-0`), `13` laga `pm_dog` justru unggul `1-0` lebih dulu (`trail == pm_fav`, **`0` memicu `S06` atau `M02` lawan arah!**), dan `28` laga `pm_fav` mencetak gol `1-0` lebih dulu (`16` memicu `M02` searah, `1` memicu `S06` searah, `11` tidak mencapai ambang `M02`/`S06`).
+  - **Implikasi Kritis Kausalitas *Streaming* bagi Desain Tahap 2 (`quant-modeler`):**
+    1. Saat `LIVE_M20` tercapai di menit `20`, sistem **tidak dapat mengetahui masa depan** apakah gol ke-1 akan tercipta di menit `21–50`; maka di mode Opsi B, sinyal `LIVE_M03` memang dievaluasi seketika pada `LIVE_M20`.
+    2. Ketika gol ke-1 kemudian tercipta (`21–50'`) pada `17` laga tersebut: di titik `LIVE_M20` performanya `59,38% EffWR` (`+17,00% ROI`), sedangkan di titik `GOAL_1_INSTANT` performanya melonjak menjadi **`79,41% EffWR` (`+50,00% ROI`)**! Lebih jauh lagi, pada `cid = 397949747` (`M03 -> S06`), sinyal `LIVE_M20` hanya berlabel `["OPSI_B"]` sedangkan sinyal `GOAL_1_INSTANT` (`LIVE_S06`) wajib berlabel `["OPSI_D", "OPSI_B"]` — sehingga **men-suppress `GOAL_1_INSTANT` akibat adanya sinyal `LIVE_M20` sebelumnya akan menghilangkan sinyal sah Opsi D (`LIVE_S06`)**!
+    3. Meskipun secara empiris `0/65` mengalami konflik arah `M20 vs G1`, **secara aljabar teoretis di masa depan** konflik arah lintas-checkpoint *bisa* terjadi apabila: `LIVE_M03` memilih `pm_dog` di `LIVE_M20`, lalu `pm_dog` mencuri gol `1-0` (`trail == pm_fav`), dan kebetulan `pm_fav` memiliki Pre-Match Alert valid (`V3_WK_E2` / `SNIPER_TB02_TB01` -> memicu `LIVE_S06` ke arah `pm_fav`) atau `disloc_home` berbalik ekstrem `>= +0.30` melawan `pm_dog` (memicu `LIVE_M02` ke arah `pm_fav`). Tahap 2 wajib menetapkan kebijakan eksplisit untuk kasus lintas-checkpoint searah (konfirmasi *Buy-the-Dip* dengan penanda `prior_live_alert` di kartu Telegram) vs kasus teoretis lintas-checkpoint berlawanan arah!
+
+#### 4. Audit Kasus (c) — Irisan Sinyal Pre-Match Alert (`PRE_10M`) dengan Sinyal Live (`LIVE_S06`, `LIVE_M03`, `LIVE_M02`)
+Pada populasi `2.205` laga `dataset_live_full.json`, distribusi keputusan `PRE_10M` (`P2`) adalah: **`138` laga Valid Alert terkirim** (`132` `SINGLE_SIGNAL` + `6` `SAME_SIDE_CONFLUENCE`), **`3` laga `OPPOSITE_SIDE_CONFLICT`** (disupresi di `PRE_10M`), dan **`2.064` laga `NO_SIGNAL`**.
+- **Nasib Seluruh `138` Laga Pre-Match Valid Alert saat Memasuki Fase Live (`GOAL_1_INSTANT`):**
+  - `59` laga (`42,75%`): tim pilihan Pre-Match **unggul lebih dulu `1-0`** (`leading_side == alert_side`).
+  - **`39` laga (`28,26%`):** tim pilihan Pre-Match **kebobolan lebih dulu `0-1`** (`trailing_side == alert_side`, `is_score_synced == True`) -> **100% ditangkap menjadi sinyal `LIVE_S06` (*Buy the Dip*)!** *(Rincian asal aturan Pre-Match pada ke-39 laga `LIVE_S06`: `V3_OVR_E5 = 15`, `V3_WK_E1 = 14`, `V3_WK_E2 = 7`, `SNIPER_TB02_TB01 = 2`, dan konfluensi `V3_OVR_E5 + SNIPER_TB02_TB01 = 1` [`cid=396462155`]; peran pre-match sisi terpilih: `26 pm_dog`, `9 pm_fav`, `4 pm_dnb`).*
+  - `38` laga (`27,54%`): tidak terjadi gol hingga cutoff menit `50` (tanpa `GOAL_1_INSTANT`).
+  - `2` laga (`1,45%`): `GOAL_1_INSTANT` terekam `0-0` (*unsynced* VAR/retry), disaring dengan benar oleh `is_score_synced_with_goal_tag`.
+- **Matriks Irisan `PRE_10M` terhadap Masing-Masing Strategi Live Opsi B (`142` Laga Unik):**
+  - **`LIVE_S06` (`39` laga):** **`39 / 39` (`100%`)** memiliki Pre-Match Valid Alert **SEARAH (`SAME_SIDE`)** karena definisi predikatnya; `0` lawan arah, `0` dari `OPPOSITE_SIDE_CONFLICT`.
+  - **`LIVE_M03` (`65` laga):** `63` laga `NO_SIGNAL` di `PRE_10M`, dan **`2` laga memiliki Pre-Match Valid Alert SEARAH (`SAME_SIDE`)** (`0` lawan arah): `cid = 397757529` (*Paysandu U20 vs Pedreira U20*, `V3_OVR_E5` `'away'`) dan `cid = 397949747` (*Sportivo San Lorenzo II vs Sportivo Ameliano II*, `V3_OVR_E5` `'home'`, yang kemudian juga memicu `LIVE_S06` di menit `49`).
+  - **`LIVE_M02` (`57` laga):** `54` laga `NO_SIGNAL` di `PRE_10M`, **`2` laga Pre-Match Valid Alert SEARAH** (persis `2` laga irisan `S06 ∩ M02`: `395676312` & `396877505`), dan tepat **`1` laga Pre-Match Valid Alert BERLAWANAN ARAH (`OPP_TO_PM`)**:
+    - **Anatomi `cid = 397631038` (*Nantes vs Nueillaubiers*, Coupe de France, FT `3-1`):** Pada `PRE_10M`, `SNIPER_TB02_TB01` memicu **FOLLOW `'home'` (`Nantes -3.25 @ 1.835`)** (`pre_10m_main_line = -3.50 balanced` — kalah di FT `3-1`). Pada menit `42`, Nantes mencetak gol `1-0`, tetapi pasar live `GOAL_1_INSTANT` menetapkan `main_line = -3.25` (`l_rem = -2.25` vs `exp_rem = -1.8666` -> `disloc_home = -0.3834 <= -0.30`, `std_live_5_6`), sehingga `LIVE_M02` mem-fade dislokasi ekstrem tersebut dengan memilih **FOLLOW `'away'` (`Nueillaubiers +3.25 @ 1.805`)** — dan sinyal Live tersebut **MENANG PENUH (`+0,805u`)** pada skor akhir `3-1`!
+  - **Total Gabungan Opsi B (`142` Laga) vs `PRE_10M`:** **`41 / 142` (`28,87%`)** pertandingan Opsi B sudah pernah mengirim pesan Telegram Pre-Match Alert pada `PRE_10M` (`40` searah + `1` berlawanan arah), sedangkan **`101 / 142` (`71,13%`)** adalah pertandingan baru yang memiliki `prematch_alert_rules == []` (`0` irisan dengan 3 laga `OPPOSITE_SIDE_CONFLICT` Pre-Match).
+- **Verifikasi Tidak Ada Benturan dengan 4 Anti-Sinyal Live (`ANTI_L1`–`ANTI_L4`):** Pada seluruh `S06` (`39`), `M03` (`65`), dan `M02` (`57`), jumlah pemicuan ke sisi yang dilarang `ANTI_L1..L4` pada checkpoint yang sama adalah **`0 / 161` (`0,00%`)** — justru ketiganya secara struktural bertaruh melawan jebakan publik (`27`, `34`, dan `85` kali berlawanan arah dengan sisi `avoid_side`!).
+
+---
+
+### C. Definisi Variabel & Struktur Input *Real-Time Zero-Skew* dari Tabel Mentah Supabase
+
+Telah diverifikasi melalui skrip prototipe offline terhadap seluruh **`2.205` pertandingan** dan **`13.645` checkpoint live** di `dataset_live_full.json` bahwa penurunan langsung dari skema 4 tabel mentah (`matches`, `tracking_state`, `odds_snapshots`, `goal_events`, `rule_evaluations`) menghasilkan **`0` selisih (`0 / 2.205` trigger/line/odds/sub-flag mismatch & `0 / 13.645` feature mismatch)** apabila mematuhi urutan rumus dan pembulatan presisi berikut:
+
+#### 1. Titik Hook Runtime & Anggaran Query Hemat Egress di `CheckpointTrackerWorker._process_single_live_game`
+- Evaluasi Live **HANYA** dipanggil di dalam `async with self._get_match_lock(const_id)` sesaat setelah `capture_checkpoint_snapshot(..., checkpoint_tag=tag, phase="live")` mengembalikan `saved == True` dan `state.mark_checkpoint_completed(tag)` dipanggil, khusus untuk **`tag in ("LIVE_M20", "GOAL_1_INSTANT")`** (dan jika mode aktif adalah `OPSI_D` saja, `LIVE_M20` bahkan dapat dilewati langsung di RAM dengan **`0` query DB**!).
+- **Kebutuhan Data Input Minimal:**
+  1. `match` (`const_id`, `league_name`, `country_name`, `home_team`, `away_team`, `kickoff_ts`, `events_count`) & `existing_raw` (`tracking_state`) — **sudah tersedia di RAM (`fresh`)**.
+  2. `odds_snapshots` khusus `checkpoint_tags = ["PRE_10M", tag]` dan `const_ids = [const_id]` — **1 query terindeks ringan** (`<= 6` baris ≈ `1 KB`; atau bahkan baris `tag` yang baru disimpan dapat diteruskan langsung dari memori `capture_checkpoint_snapshot` sehingga hanya butuh `PRE_10M` bila belum di-cache di `tracking_state`!).
+  3. `first_goal_minute` — diambil dari `goal_events` (`goal_number == 1`) yang baru saja dideteksi pada tick `on_goal_detected` di memori atau tersimpan di `tracking_state` / `goal_events` untuk `const_id` tersebut.
+  4. `rule_evaluations` untuk `const_id` — hanya ditarik sebagai penjaga idempotensi Lapis-2 sebelum kirim Telegram / insert DB (dan fallback status `PRE_10M` bagi laga *in-flight* pra-upgrade).
+
+#### 2. Rumus Eksak Derivasi Fitur *Zero Train-Serve Skew* (`EPSILON = 1e-9`)
+1. **Seleksi Baris `main_balanced_line` Deduped per Checkpoint (`PRE_10M` & `tag`):**
+   - Dari baris `odds_snapshots` milik `(const_id, checkpoint_tag)`, ambil batch dengan `captured_at` terbaru (`max(captured_at)`), lalu pilih baris dengan `is_main_balanced == True` (fallback deterministik: `min(batch, key=lambda r: (float(r['odds_diff']), abs(float(r['handicap_line']))))`).
+   - Jika baris `PRE_10M` tidak tersedia (mis. laga ditemukan terlambat tanpa `PRE_10M`): `pre_10m_main_line = None` -> `LIVE_M03` dan `LIVE_M02` melakukan *graceful skip* (`disloc_home = None`), sedangkan `LIVE_S06` otomatis tidak memenuhi syarat karena `PRE_10M` tidak pernah dievaluasi.
+2. **Anchor Pre-Match (`PRE_10M`) & Hari Kalender WIB (`day_type`):**
+   - `L_pre10 = float(p10_main["handicap_line"])` (perspektif Home).
+   - `pre_10m_main_balance_label = str(p10_main["market_balance_label"])` (`'balanced'` atau `'skewed'`).
+   - `prematch_favorite_side`: `'dnb'` jika `abs(L_pre10) <= EPSILON`, `'home'` jika `L_pre10 < 0.0`, `'away'` jika `L_pre10 > 0.0`.
+   - `prematch_underdog_side`: `'away'` jika `prematch_favorite_side == 'home'`, `'home'` jika `prematch_favorite_side == 'away'`, selain itu `None`.
+   - `day_type = classify_day_type_wib(match["kickoff_ts"])` (`'weekend'` untuk Jumat `>= 12:00 WIB` s.d. Senin `<= 12:00 WIB`, selain itu `'normal_day'`).
+3. **Null-Safe `match_minute` (`get_safe_match_minute`) & Fraksi Sisa Waktu ($\tau_t$, `rem_time_fraction`):**
+   - Untuk filter predikat menit (`minute >= 16` pada `LIVE_M02`):
+     $$\text{safe\_minute} = \text{cp.match\_minute} \;\text{jika tidak None, selain itu}\; \text{first\_goal\_minute} \;\text{(dari }\texttt{goal\_events[goal\_number=1]}\text{)}$$
+     *(Menangani kasus nyata seperti `const_id = 396715177` di mana `GOAL_1_INSTANT.match_minute` bernilai `None` di payload `gameEvents` sementara `goal_events` mencatat `minute_scored = 1`).*
+   - Untuk perhitungan peluruhan waktu linier $\tau_t$ (**WAJIB dibulatkan `4` desimal sebelum dikalikan `L_pre10` agar 100% identik dengan `dataset_live_full.json`!**):
+     - Jika `cp.match_minute is not None`: $m_{\text{eff}} = \text{float}(\text{cp.match\_minute})$.
+     - Jika `cp.match_minute is None`: pada `LIVE_M20` gunakan $m_{\text{eff}} = 20.0$; pada `GOAL_1_INSTANT` gunakan `float(first_goal_minute)` bila ada, fallback `1.0`.
+     - Rumus eksak:
+       $$\tau_t = \text{round}\!\left(\max\!\left(0.05,\; \frac{90.0 - \min(m_{\text{eff}},\, 85.0)}{90.0}\right),\; 4\right)$$
+4. **Dislokasi Garis Live Formula A (`line_dislocation_home`):**
+   - Dengan $L_{\text{live}} = \text{float}(\text{live\_main}[\text{"handicap\_line"}])$ dan skor berjalan $(S_H, S_A)$ dari baris `live_main`:
+     $$L_{\text{rem, Home}} = \text{round}\!\big(L_{\text{live}} + (S_H - S_A),\; 4\big)$$
+     $$L_{\text{rem, exp, Home}} = \text{round}\!\big(\tau_t \times L_{\text{pre10}},\; 4\big)$$
+     $$\Delta L_{\text{disloc, Home}} = \text{round}\!\big(L_{\text{rem, Home}} - L_{\text{rem, exp, Home}},\; 4\big)$$
+   - Interpretasi arah fade: bila $\Delta L_{\text{disloc, Home}} < 0$ (pasar live terlalu pro-Home melampaui ekspektasi linier), `fade_side = 'away'`; bila $\Delta L_{\text{disloc, Home}} > 0$ (terlalu pro-Away), `fade_side = 'home'`. Syarat ambang: `abs(disloc_home) >= 0.30 - EPSILON`.
+5. **Klasifikasi Tier Margin Live (`live_margin_tier`):**
+   - Dari `m_live = float(live_main["margin_pct"])`:
+     - `m_live <= 5.0 + EPSILON` $\rightarrow$ `'ultra_tight_le5'`
+     - `5.0 + EPSILON < m_live <= 6.0 + EPSILON` $\rightarrow$ `'std_live_5_6'`
+     - `6.0 + EPSILON < m_live <= 7.0 + EPSILON` $\rightarrow$ `'elevated_6_7'`
+     - `m_live > 7.0 + EPSILON` $\rightarrow$ `'skewed_gt7'`
+   - Filter `tier_5_7` pada `LIVE_M03`, `LIVE_M02`, dan sub-flag `LIVE_M07` adalah: `live_margin_tier in ('std_live_5_6', 'elevated_6_7')`.
+6. **Sinkronisasi Skor Gol (`is_score_synced_with_goal_tag`) & `trailing_side` di `GOAL_1_INSTANT`:**
+   - Pada `GOAL_{N}_INSTANT`: `is_score_synced_with_goal_tag = ((score_home + score_away) >= N)` -> khusus `GOAL_1_INSTANT`, wajib `(score_home + score_away) >= 1` (menyaring `40` kasus skor `0-0` akibat gol dianulir VAR saat retry pasar terkunci).
+   - Selain itu wajib `score_home != score_away`: jika `score_home > score_away` maka `leading_side = 'home'`, `trailing_side = 'away'`; jika `score_away > score_home` maka `leading_side = 'away'`, `trailing_side = 'home'`; jika `score_home == score_away` (`1-1` akibat gol ke-2 cepat saat retry), `trailing_side = None` (*skip*).
+7. **Resolusi Status Pre-Match Alert (`PRE_10M`) Tanpa Re-Evaluasi Duplikat:**
+   - **Perkaya `PRE_10M` State (`CheckpointTrackerWorker._evaluate_and_dispatch_pre10m_alerts`):** Saat menyimpan hasil `PRE_10M` ke `merged_state`, tambahkan `"prematch_alert_side": portfolio.predicted_side` (`'home'` | `'away'` | `None`), `"prematch_line_at_trigger_home": portfolio.line_at_trigger_home`, dan `"prematch_odds_at_trigger": portfolio.odds_at_trigger` mendampingi `prematch_alert_decision` dan `prematch_alert_rules` yang sudah ada.
+   - **Lookup Bertingkat O(1) saat `GOAL_1_INSTANT`:**
+     - **Lapis 1 (RAM `tracking_state`, `0` query DB):** Baca `pm_dec = tracking_state.get("prematch_alert_decision")`. Jika `pm_dec not in ("SINGLE_SIGNAL", "SAME_SIDE_CONFLUENCE")` (`~93,7%` populasi laga!), langsung pastikan `LIVE_S06` tidak aktif tanpa query apa pun. Jika `pm_dec in ("SINGLE_SIGNAL", "SAME_SIDE_CONFLUENCE")` dan `tracking_state.get("prematch_alert_side") in ("home", "away")`, gunakan langsung nilai tersebut!
+     - **Lapis 2 (Kompatibilitas Laga *In-Flight* Pra-Upgrade):** Hanya jika `pm_dec in ("SINGLE_SIGNAL", "SAME_SIDE_CONFLUENCE")` tetapi `prematch_alert_side` belum tertulis di `tracking_state`, baca `predicted_side` dari baris `public.rule_evaluations` milik `const_id` yang memiliki `triggered_checkpoint == 'PRE_10M'` dan `not conflict_suppressed` (**tanpa** menjalankan ulang `evaluate_prematch_alert_portfolio` dan **tanpa** pernah mengirim/menyimpan ulang sinyal `PRE_10M`!).
+
+---
+
+### D. Kontrak Penyimpanan `public.rule_evaluations`, Koeksistensi Idempotensi `tracking_state`, Label `matched_options`, & Kompatibilitas *Silent FT Settlement*
+
+#### 1. Pemetaan Kolom `public.rule_evaluations` untuk Sinyal Live (100% Kompatibel `src/db/schema.sql` Tanpa Migrasi DDL)
+| Kolom `public.rule_evaluations` | Nilai Kontrak Sinyal Live (`LIVE_M20` / `GOAL_1_INSTANT`) | Jaminan Kompatibilitas |
+| :--- | :--- | :--- |
+| `const_id` | `int(match['const_id'])` | Foreign key ke `public.matches(const_id)` |
+| `rule_name` | Kode kanonik pendek atau penuh yang konsisten: `'LIVE_S06'` / `'LIVE_M03'` / `'LIVE_M02'` *(catatan: sub-varian `LIVE_M06` & `LIVE_M07` dicatat di `analysis_factors.sub_triggers` pada baris `LIVE_S06` agar tidak menggandakan eksposur settlement dengan induknya, selaras dengan pola `SNIPER_TB02_TB01` & `SUPER_DD_GT_020` pada Pre-Match!)* | Unik per `(const_id, rule_name, triggered_checkpoint)` |
+| `rule_version` | `'1.0.0-live'` *(membedakan generasi aturan Live dari `'4.0.0'` Pre-Match)* | `TEXT NOT NULL` |
+| **`triggered_checkpoint`** | **`'LIVE_M20'`** *(untuk `LIVE_M03`)* atau **`'GOAL_1_INSTANT'`** *(untuk `LIVE_S06`, `LIVE_M02`)* | Kunci pemisah utama dari `'PRE_10M'`! |
+| `predicted_side` | `'home'` atau `'away'` | `CHECK (predicted_side IN ('home', 'away'))` |
+| **`line_at_trigger`** | **WAJIB perspektif HOME (`round(float(live_main["handicap_line"]), 2)`)** — contoh pada `cid=395676312` (`predicted_side='away'`), simpan `-2.25` (perspektif Home), sedangkan `+2.25` (perspektif tim terpilih Away) disimpan di `analysis_factors.picked_side_handicap`! | **100% kompatibel langsung dengan Formula A `settle_asian_handicap_outcome`!** |
+| `odds_at_trigger` | `round(float(live_main[f"odds_{predicted_side}"]), 4)` | `NUMERIC(8,4)` |
+| `outcome` | `'pending'` saat trigger -> di-update ke `'win' \| 'half_win' \| 'push' \| 'half_lose' \| 'lose'` saat FT `external_api` | `CHECK` constraint aman |
+| `analysis_factors` | JSONB terstandarisasi memuat `signal_phase: "live"`, `matched_options`, `sub_triggers`, `qa_signal_class`, `execution_latency_tier`, `dislocation_metrics`, konteks `prematch_alert`, dan status pengiriman Telegram | Diperkaya *in-place* saat *silent FT settlement* |
+
+#### 2. Struktur Kontrak JSONB `analysis_factors` Sinyal Live & Label Keanggotaan Opsi (`matched_options`)
+Setiap baris evaluasi Live dan agregator portofolio checkpoint Live wajib menyertakan:
+- **`"signal_phase": "live"`** (pembeda eksplisit terhadap baris Pre-Match).
+- **`"matched_options"`:**
+  - **`["OPSI_D", "OPSI_B"]`** jika `LIVE_S06` terpicu (baik sendiri maupun konfluensi `LIVE_S06 + LIVE_M02` di `GOAL_1_INSTANT`, karena Opsi D adalah 100% subset Opsi B).
+  - **`["OPSI_B"]`** jika hanya `LIVE_M03` (`LIVE_M20`) atau hanya `LIVE_M02` (`GOAL_1_INSTANT`) yang terpicu tanpa `LIVE_S06`.
+- **`"sub_triggers"` pada `LIVE_S06`:** daftar `["LIVE_M07_TIER_5_7"]`, `["LIVE_M06_WEEKEND"]`, keduanya `["LIVE_M07_TIER_5_7", "LIVE_M06_WEEKEND"]`, atau `[]`.
+- **Metadata Kejujuran QA & Eksekusi (Wajib Ditampilkan Jujur di Kartu Telegram):**
+  - `qa_signal_class`: `"LIVE_STRUCTURAL_OOS_CONFIRMED"` (`LIVE_S06`) vs `"LIVE_EXPLORATORY_DATA_MINED"` (`LIVE_M03`, `LIVE_M02`).
+  - `execution_latency_tier`: `"HUMAN_STABLE"` (`LIVE_M20`) vs `"LATENCY_SENSITIVE_POST_GOAL"` (`GOAL_1_INSTANT`).
+  - `overfit_risk_warning`, `data_snooping_warning`, `low_sample_warning`, `prematch_alert_dependency`.
+- **Konteks Pasar Live & Pre-Match:**
+  - `score_home`, `score_away`, `score_str`, `match_minute`, `first_goal_minute`, `rem_time_fraction`, `live_rest_of_match_line_home`, `expected_rem_line_linear_home`, `line_dislocation_home`, `live_margin_pct`, `live_margin_tier`, `market_source`, `pre_10m_main_line_home`, `pre_10m_main_balance_label`, `prematch_favorite_side`, `prematch_alert_decision`, `prematch_alert_rules`, `prematch_alert_side`, serta `prior_live_alert` (jika `LIVE_M20` sudah memicu sinyal lebih dulu pada `const_id` yang sama).
+  - `telegram_sent`, `telegram_message_id`, `telegram_chat_id`, `telegram_sent_at`, `telegram_error`.
+
+#### 3. Tiga Penjaga Kritis Anti-Bug Koeksistensi Pre-Match + Live (WAJIB Dipatuhi Tahap 2, 3, & 4!)
+
+> **[PERINGATAN ARSITEKTUR KRITIS — 3 POTENSI BUG KOEKSISTENSI YANG WAJIB DICEGAH]**
+>
+> 1. **Isolasi Idempotensi Lapis-1 di `matches.tracking_state` (Jangan Campur Flag Pre-Match & Live!):**
+>    - Flag Pre-Match (`prematch_alert_evaluated`, `prematch_alert_decision`, `prematch_alert_rules`, `prematch_alert_side`, `prematch_telegram_sent`) **dilarang disentuh** oleh loop Live.
+>    - Gunakan key khusus Live berbasis checkpoint di `tracking_state`:
+>      - `"live_alert_evaluated_checkpoints": ["LIVE_M20", "GOAL_1_INSTANT"]` (mencegah evaluasi ganda pada checkpoint live yang sama, tanpa memblokir `GOAL_1_INSTANT` sesudah `LIVE_M20`!).
+>      - `"live_alert_rules": ["LIVE_M03", ...]` (akumulasi daftar kode aturan live yang terpicu pada laga tersebut; `[]` bila dievaluasi namun tidak memicu sinyal).
+>      - `"live_telegram_sent_checkpoints": ["LIVE_M20", ...]` (audit pengiriman Telegram per checkpoint live).
+>
+> 2. **Isolasi Idempotensi Lapis-2 saat Cek `telegram_sent` di `public.rule_evaluations` (`41/142` Laga Opsi B & `100%` Laga Opsi D!):**
+>    - Pada `CheckpointTrackerWorker._evaluate_and_dispatch_pre10m_alerts` (baris `322–331`), pengecekan `prior_sent_row` saat ini mencari sebarang baris di `existing_evals` dengan `analysis_factors.telegram_sent == True`.
+>    - Pada **`39 / 39` (`100%`) laga Opsi D (`LIVE_S06`)** dan **`41 / 142` (`28,87%`) laga Opsi B**, tabel `public.rule_evaluations` untuk `const_id` tersebut **SUDAH memiliki baris `triggered_checkpoint = 'PRE_10M'` dengan `telegram_sent = True`**!
+>    - Oleh karena itu, ketika mengevaluasi idempotensi pengiriman Telegram Live pada checkpoint `cp_tag` (`'LIVE_M20'` atau `'GOAL_1_INSTANT'`), filter `prior_sent_row` **WAJIB membatasi `row.get("triggered_checkpoint") == cp_tag`** (dan deduplikasi insert DB tetap memakai pasangan `(rule_name, triggered_checkpoint)` tanpa `ON CONFLICT` agar bebas error PostgreSQL `42P10` karena `idx_rule_evaluations_const_rule` non-unik)!
+>
+> 3. **Perbaikan Wajib *Zero-Egress Fast-Skip* pada `settle_pending_rule_evaluations_for_match` (`101 / 142` = `71,13%` Laga Opsi B!):**
+>    - Di `src/rules/prematch_alert_rules.py` baris `1100–1103`, fungsi `settle_pending_rule_evaluations_for_match` saat ini langsung `return 0` apabila `tracking_state["prematch_alert_rules"] == []`!
+>    - Padahal, pada **`101 / 142` (`71,13%`) pertandingan Opsi B** (`63` laga `LIVE_M03` dan `54` laga `LIVE_M02` tanpa sinyal Pre-Match), `tracking_state["prematch_alert_rules"]` memang bernilai **`[]`**, sementara terdapat baris `pending` Live di `public.rule_evaluations`!
+>    - **Kontrak Perbaikan Wajib:**
+>      - *Zero-Egress Fast-Skip* di `settle_pending_rule_evaluations_for_match` **HANYA** boleh melakukan `return 0` tanpa query DB apabila **KEDUANYA** terbukti kosong di `tracking_state`: `prematch_alert_rules == []` **DAN** `not tracking_state.get("live_alert_rules")` (ketika semua checkpoint yang relevan telah dievaluasi tanpa pemicuan).
+>      - Demikian pula di `FTSettlementWorker.settle_awaiting_matches` (`src/workers/ft_settlement_worker.py` baris `1279`), penandaan `updated_state["rule_settlement_deferred"] = "awaiting_verified_external_api_ft"` saat `score_source == "1xbet_fallback"` wajib aktif bila `updated_state.get("prematch_alert_rules") or updated_state.get("live_alert_rules")`.
+>      - Ketika `score_source == 'external_api'`, satu panggilan `settle_pending_rule_evaluations_for_match` otomatis men-settle **seluruh** baris `'pending'` milik `const_id` tersebut (baik `'PRE_10M'`, `'LIVE_M20'`, maupun `'GOAL_1_INSTANT'`) menggunakan Formula A `settle_asian_handicap_outcome(predicted_side, line_at_trigger, ft_h, ft_a)` secara *silent* (**`0` notifikasi Telegram saat FT**)!
