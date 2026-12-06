@@ -1522,3 +1522,77 @@ Setiap baris evaluasi Live dan agregator portofolio checkpoint Live wajib menyer
 >      - *Zero-Egress Fast-Skip* di `settle_pending_rule_evaluations_for_match` **HANYA** boleh melakukan `return 0` tanpa query DB apabila **KEDUANYA** terbukti kosong di `tracking_state`: `prematch_alert_rules == []` **DAN** `not tracking_state.get("live_alert_rules")` (ketika semua checkpoint yang relevan telah dievaluasi tanpa pemicuan).
 >      - Demikian pula di `FTSettlementWorker.settle_awaiting_matches` (`src/workers/ft_settlement_worker.py` baris `1279`), penandaan `updated_state["rule_settlement_deferred"] = "awaiting_verified_external_api_ft"` saat `score_source == "1xbet_fallback"` wajib aktif bila `updated_state.get("prematch_alert_rules") or updated_state.get("live_alert_rules")`.
 >      - Ketika `score_source == 'external_api'`, satu panggilan `settle_pending_rule_evaluations_for_match` otomatis men-settle **seluruh** baris `'pending'` milik `const_id` tersebut (baik `'PRE_10M'`, `'LIVE_M20'`, maupun `'GOAL_1_INSTANT'`) menggunakan Formula A `settle_asian_handicap_outcome(predicted_side, line_at_trigger, ft_h, ft_a)` secara *silent* (**`0` notifikasi Telegram saat FT**)!
+
+
+---
+
+## 14. Kontrak Data & Skema Integrasi Cross-Bookmaker Zeus vs 1xBet (Opsi A — Checkpoint Sinkron) (`data-analyst`)
+
+Berdasarkan observasi operasional dan eksplorasi langsung endpoint API Zeus terhadap daemon produksi 1xBet (`MIN_EVENTS_COUNT = 350`, proxy dedicated `PROXY_URL` khusus 1xBet), tahap pengumpulan data paralel difokuskan pada **Opsi A (Checkpoint Sinkron)** — yaitu merekam snapshot Zeus tepat pada checkpoint yang sama dengan 1xBet tanpa mengubah `odds_snapshots` maupun mesin sinyal 1xBet yang berjalan.
+
+### A. Konfigurasi Lingkungan & Jalur Jaringan (`Direct Wi-Fi` vs `PROXY_URL`)
+- **`PROXY_URL` KHUSUS 1xBet:** Seluruh request ke API Zeus **dilarang** memakai `PROXY_URL`; Zeus dipanggil melalui koneksi Wi-Fi langsung (`urllib.request.urlopen`).
+- **Variabel `.env` Baru:**
+  - `ZEUS_ENABLED` (`bool`, default `true`)
+  - `ZEUS_API_URL` (`str`, default `https://queennew-prod.llkkbbzz22.com/api`; token juga kompatibel lintas subdomain seperti `queennew-prod.jjsskktt.com/api`)
+  - `ZEUS_TOKEN` (`str`, *single-session token* Zeus)
+  - `ZEUS_EVENTS_HASH` (`21a58973cc890d563921d09e95f3c778c13deb6c4b30720b21f1a668848ecec4`)
+  - `ZEUS_RESULTS_HASH` (`6c365ca0c96a8ad646bf584502ac39c7c27b7454ea4ddf7e91a0dca4bc25ee02`)
+  - `ZEUS_ODDS_HASH` (`a7b8c2d3084b3d374e3e9f869c7986a21f242d4d26cd566cc8b692f84e019731`)
+  - `ZEUS_TIMEOUT_SEC` (`12.0`), `ZEUS_CATALOG_TTL_PREMATCH_SEC` (`300.0`), `ZEUS_CATALOG_TTL_LIVE_SEC` (`45.0`), `ZEUS_MATCH_SIMILARITY_THRESHOLD` (`75.0`), `ZEUS_TOKEN_ALERT_COOLDOWN_SEC` (`14400.0`)
+
+### B. Kontrak Endpoint Apollo Persisted Queries Zeus
+1. **`EventsQuery` (`sha256Hash = 21a58973cc890d563921d09e95f3c778c13deb6c4b30720b21f1a668848ecec4`):**
+   - Parameter: `sport="Soccer"`, `filter={"presetFilter": "Live"|"NonLive", "date": "All"}` *(juga menerima `presetFilter="All", date="Today"`)*, `oddsCategory="All"`, `timeZone="UTC__4"`, `lang="ID_ID"`, `token=ZEUS_TOKEN`.
+   - Field identitas & state terverifikasi:
+     - `id` (`int`, Zeus event ID), `eventCode` (`str`), `isLive` (`bool`)
+     - `homeTeam.teamName`, `awayTeam.teamName` *(catatan: kandang netral memakai akhiran `" (n)"`, mis. `"Shanghai Port (n)"`, wajib dibersihkan saat matching)*
+     - `tournament.id`, `tournament.tournamentName`, `tournament.tournamentSize` (`"Big"`, `"Medium"`, `"Small"`), `tournament.sport.sportType` (`"Soccer"`)
+     - **`realKickoffTime`:** string ISO tanpa offset namun berskala **`UTC-4`** (`+4 jam = UTC`). Uji langsung terhadap 1xBet menghasilkan selisih `0.0 menit` pada laga Live maupun Pre-Match.
+     - **`mainMarketEventResult`:** `liveHomeScore`, `liveAwayScore`, `liveHandicapType` (`"Home"`|`Away`|`"Unknown"`), `nonLiveHandicapType`, `extraInfo` (`period`: `1`=1H, `2`=2H, `5`=HT; `periodStartTime` dalam `UTC-4`; `homeRedCards`; `awayRedCards`; `injuryTime`).
+2. **`EventResultsQuery` (`sha256Hash = 6c365ca0c96a8ad646bf584502ac39c7c27b7454ea4ddf7e91a0dca4bc25ee02`):**
+   - Mengembalikan ringkasan `id` + `eventResults` (skor per `marketGroup`).
+3. **`OddsQuery` (`sha256Hash = a7b8c2d3084b3d374e3e9f869c7986a21f242d4d26cd566cc8b692f84e019731`):**
+   - Parameter: `id=<zeus_event_id>`, `filter="Live"|"NonLive"`, `marketFilter="All"`, `oddsCategory="All"`, **`priceStyle="Euro"`** *(langsung mengembalikan odds **Decimal** setara 1xBet!)*, `lang="ID_ID"`, `token=ZEUS_TOKEN`.
+   - Filter **Full-Time Asian Handicap** pada `data.eventOdds`:
+     - `marketType == "Handicap"`
+     - `eventResult.marketGroup.id == 0` *(mengeluarkan Corner `126`, Gol Ke-N `308`, Babak 1 `FH_Handicap`)*
+     - `status == "Running"` *(atau tidak suspended/locked)*
+     - `prices`: option `"h"` (`odds_home > 1.0`) dan `"a"` (`odds_away > 1.0`), `point` (`float`).
+   - Bukti konversi nyata pada sampel terverifikasi:
+     - *Pre-Match zero-crossing:* `Everton vs Fulham` (`10874744`, `nonLiveHandicapType="Home"`): `pt=+0.50 -> -0.50 (2.44/1.62)`, `pt=+0.25 -> -0.25 (2.06/1.87)`, `pt=0 -> 0.00 (1.71/2.28)`, **`pt=-0.25 -> +0.25 (1.50/2.75)`**.
+     - *Pre-Match voor diff:* `PSS Sleman vs Persita Tangerang` (`ec=1052`): 1xBet MAIN `+0.50 (1.87/1.73)` vs Zeus MAIN `+0.75 (1.86/1.95)` dan `+0.50 (1.96/1.62)`.
+     - *Live reset-to-0:0:* `Kashiwa Reysol vs Avispa Fukuoka` (skor `1-0`): Zeus `pt=+0.25` (`-0.25` sisa laga) setara `1xBet -1.25` (`-0.25 - (1 - 0)`); `Persebaya Surabaya vs Persib Bandung` (skor `0-0`): Zeus `pt=-0.25` (`+0.25`) sama dengan `1xBet +0.25`.
+
+### C. Kontrak Match Linking 1xBet ↔ Zeus (`const_id <-> zeus_event_id`)
+1. Katalog `EventsQuery` di-cache di RAM dengan TTL (`45 detik` Live, `300 detik` Pre-Match `NonLive+All`) terlindungi `asyncio.Lock` agar `Semaphore(8)` tidak membanjiri API Zeus.
+2. Aturan pencocokan 1-ke-1:
+   - **Fast-path:** Jika `tracking_state["zeus_event_id"]` sudah tersimpan pada `const_id`, cek event ID tersebut di katalog terlebih dahulu.
+   - **Matching heuristik ketat:** selisih `|zeus_kickoff_utc - 1xbet_kickoff_utc| <= 90 menit`, membersihkan suffix netral `"(n)"` sebelum memanggil `compute_team_similarity`, syarat `min(sim_home, sim_away) >= 75.0`, **ditambah guard anti-tertukar** (`sim_home + sim_away > sim_home_vs_away + sim_away_vs_home`).
+   - ID Zeus (`zeus_event_id`, `zeus_match_similarity`) disimpan ke `matches.tracking_state` melalui PATCH `update_match_state` yang sudah berjalan (`0` query ekstra).
+
+### D. Lifecycle `ZEUS_TOKEN` & Peringatan Telegram (`UNAUTHENTICATED`)
+- Sesi Zeus menggunakan model *single-session* (token mati jika akun login di perangkat lain atau logout).
+- Saat response GraphQL memuat `errors[i].message == "UNAUTHENTICATED"` (atau HTTP 401/403 token ditolak), client melempar `ZeusUnauthenticatedError`.
+- Worker mengirim **maksimal 1 alert peringatan ke Telegram per jendela cooldown** (`ZEUS_TOKEN_ALERT_COOLDOWN_SEC`, default `14400s` / 4 jam) tanpa membocorkan isi `ZEUS_TOKEN`, dan mereset flag cooldown otomatis begitu fetch berikutnya kembali sukses. **Tidak ada alert sinyal betting baru** pada fase pengumpulan data ini.
+
+### E. Skema Tabel Baru Supabase: `public.zeus_odds_snapshots`
+Disimpan di tabel terpisah (`src/db/schema_zeus.sql` & `src/db/schema.sql`) dengan Foreign Key `const_id REFERENCES public.matches(const_id) ON DELETE CASCADE` menggunakan `Prefer: return=minimal`:
+- Kolom identitas & sinkronisasi: `id` (`BIGSERIAL PK`), `const_id`, `zeus_event_id`, `captured_at`, `checkpoint_tag`, `phase` (`'pre_match'|'live'`), `capture_delta_ms`, `match_similarity`, `tournament_size`
+- Kolom skor & waktu: `zeus_match_minute`, `zeus_score_home`, `zeus_score_away`, `ox_score_home`, `ox_score_away`, `score_synced` (`BOOLEAN`)
+- Kolom harga & garis Zeus: `zeus_raw_point`, `handicap_line_remaining`, `handicap_line_full`, `odds_home`, `odds_away`, `odds_diff`, `margin_pct`, `prob_home_novig`, `is_main_balanced`, `market_balance_label`
+- Kolom perbandingan langsung terhadap 1xBet: `ox_main_handicap_line`, `ox_main_odds_home`, `ox_main_odds_away`, `voor_diff_main`, `same_line_ox_odds_home`, `same_line_ox_odds_away`, `odds_home_diff`, `odds_away_diff`, `prob_home_novig_diff`, `margin_diff_pct`
+- Kolom audit mentah: `zeus_meta` (`JSONB` — `extraInfo`, `nonLiveHandicapType`, `liveHandicapType`, `oddsId`, `period`).
+
+
+### F. Pembaruan Format Harga Native Indo (`priceStyle="Indo"`) & Kontrak Keep-Alive Heartbeat (`/api/Auth/heartbeat`)
+- **Alasan Perubahan `priceStyle` dari `"Euro"` ke `"Indo"`:**
+  - Data nyata pada laga Live `10944288` (*Yenisey Krasnoyarsk vs Ural Yekaterinburg*) membuktikan `priceStyle="Euro"` dibulatkan 2 desimal (`pt=-0.5`: `1.89 / 1.97`; `pt=-0.25`: `2.21 / 1.70`), sedangkan `priceStyle="Indo"` menyimpan resolusi penuh kei (`pt=-0.5`: `-1.12 / -1.03`; `pt=-0.25`: `+1.21 / -1.42`).
+  - Pembulatan `Euro` 2 desimal menghilangkan sensitivitas kenaikan/penurunan *kei* `0.01` poin (misalnya Indo `-1.33` [$1.7519$] dan `-1.34` [$1.7463$] sama-sama tercetak `1.75` pada `Euro`).
+- **Kolom Database Baru pada `public.zeus_odds_snapshots`:**
+  - Menambahkan `odds_home_indo NUMERIC(8,4)` dan `odds_away_indo NUMERIC(8,4)` untuk menyimpan nilai asli format Indo secara utuh, sementara `odds_home` & `odds_away` tetap diisi konversi Decimal `4` desimal guna menjaga paritas kalkulasi *no-vig*, *margin*, dan `odds_*_diff` terhadap 1xBet.
+  - Skrip migrasi `src/db/schema_zeus.sql` wajib menyertakan `ALTER TABLE ... ADD COLUMN IF NOT EXISTS odds_home_indo / odds_away_indo` agar aman dijalankan baik pada table baru (*Primary*) maupun table yang sudah ada (*Backup*).
+- **Kontrak Keep-Alive Heartbeat (`/api/Auth/heartbeat`):**
+  - Terdeteksi dari DevTools browser endpoint penjaga sesi: `POST https://sportsbook-auth.llkkbbzz22.com/api/Auth/heartbeat` (`Origin`/`Referer`: `https://sports-sbomaind-play.llkkbbzz22.com/`, `Content-Type: application/json`).
+  - Uji langsung menunjukkan request tanpa sesi cookie/authorization header mengembalikan `HTTP 401` (`errorCode=1, "Authentication required"`).
+  - Konfigurasi `.env`: `ZEUS_PRICE_STYLE=Indo`, `ZEUS_HEARTBEAT_URL`, `ZEUS_HEARTBEAT_ORIGIN`, `ZEUS_HEARTBEAT_COOKIE`, `ZEUS_HEARTBEAT_AUTH_HEADER`, `ZEUS_HEARTBEAT_INTERVAL_SEC=300`. Loop heartbeat hanya aktif otomatis apabila `ZEUS_HEARTBEAT_COOKIE` atau `ZEUS_HEARTBEAT_AUTH_HEADER` terisi.

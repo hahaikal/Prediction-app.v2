@@ -3007,3 +3007,81 @@ Seluruh field dinamis (`home_team`, `away_team`, `league_name`, `country_name`) 
 2. **Uji *Edge Cases* Runtime & Koeksistensi Idempotensi (`backtester-qa`):**
    - Uji `GOAL_1_INSTANT` dengan `match_minute = None` (`cid = 396715177`), `40` `GOAL_1_INSTANT` unsynced (`0-0`), skor `1-1` cepat saat retry (`trailing_side = None`), ketiadaan `PRE_10M`, DNB `L_pre10 = 0.00` pada `LIVE_M03`, batas presisi IEEE-754 (`abs(disloc_home) = 0.30`, `margin_pct = 5.0` / `6.0` / `7.0`), fallback pembacaan `PRE_10M` dari `rule_evaluations` untuk laga *in-flight*, serta uji 3 invarian koeksistensi §12.4.B (terutama `prior_sent_row` saat `PRE_10M` sudah `telegram_sent = True` dan *fast-skip* settlement untuk `101` laga Live tanpa sinyal Pre-Match!).
 3. **Kontrak Implementasi Modular (`python-programmer`):** Implementasikan di modul terdedikasi (mis. `src/rules/live_alert_rules.py` + ekstensi formatter Live di `src/notifications/telegram_notifier.py` + hook terisolasi `try/except` di `CheckpointTrackerWorker` & perbaikan *fast-skip* di `settle_pending_rule_evaluations_for_match` / `FTSettlementWorker`) dengan cakupan unit test 100% offline.
+
+
+---
+
+## 13. Model Matematika Penyetaraan Garis & Metrik Divergensi Cross-Bookmaker Zeus vs 1xBet (`quant-modeler`)
+
+Untuk mengkuantifikasi perbedaan *voor* dan selisih harga secara eksak antara **Zeus** dan **1xBet** pada setiap checkpoint sinkron (Opsi A), seluruh garis Zeus dikonversi terlebih dahulu ke perspektif **Home Full-Game** agar 100% setara secara aljabar dengan `public.odds_snapshots` 1xBet.
+
+### 13.1 Transformasi Garis Handicap Zeus ke Skala Full-Game Home
+Untuk setiap item `Handicap` FT (`eventResult.marketGroup.id == 0`, `status == 'Running'`, `priceStyle = 'Euro'`) dengan nilai mentah $p = \text{float}(\text{point})$ serta odds desimal $(O_H, O_A)$ di mana $O_H > 1{,}0$ dan $O_A > 1{,}0$:
+
+1. **Garis Sisa Laga (*Reset-to-0:0 Remaining Match Line*, perspektif Home):**
+   $$h_{\text{rem}} = \operatorname{round}\!\big(-p,\; 2\big)$$
+   *(Berlaku mutlak untuk `Home`, `Away`, maupun `zero-crossing` seperti `Everton vs Fulham` di mana $p = -0{,}25 \implies h_{\text{rem}} = +0{,}25$.)*
+
+2. **Garis Full-Game Setara 1xBet ($h_{\text{full}}$):**
+   $$\text{handicap\_line\_full} = \begin{cases} h_{\text{rem}}, & \text{phase} = \texttt{'pre\_match'} \\ \operatorname{round}\!\big(h_{\text{rem}} - (S_{H,\text{zeus}} - S_{A,\text{zeus}}),\; 2\big), & \text{phase} = \texttt{'live'} \end{cases}$$
+   di mana $(S_{H,\text{zeus}}, S_{A,\text{zeus}})$ adalah skor Live dari `mainMarketEventResult`. Pada laga Live skor `1-0` (*Kashiwa Reysol vs Avispa Fukuoka*), $p = +0{,}25 \implies h_{\text{rem}} = -0{,}25 \implies h_{\text{full}} = -0{,}25 - 1 = -1{,}25$, tepat identik dengan garis `1xBet` `-1.25`.
+
+---
+
+### 13.2 Metrik *No-Vig*, Overround Margin, & Pemilihan Jendela Baris
+Menggunakan fungsi yang identik dengan parser 1xBet (`src/scraper/parser.py`):
+- `odds_diff` $= \operatorname{round}(|O_H - O_A|, 4)$
+- `margin_pct` $= \operatorname{round}((\frac{1}{O_H} + \frac{1}{O_A} - 1) \times 100, 2)$
+- `prob_home_novig` $= \operatorname{round}(\frac{1/O_H}{1/O_H + 1/O_A}, 4)$
+- `market_balance_label` $=$ `'balanced'` bila `odds_diff <= 0.25` dan `margin_pct <= 7.0`, selain itu `'skewed'`.
+- **`is_main_balanced`:** kandidat yang meminimalkan `(odds_diff, abs(handicap_line_full))`.
+- **Jendela Penyimpanan Baris:** Ambil maksimal `3` baris berurutan yang berpusat di `main_idx` (identik 1xBet); namun apabila `ox_main_handicap_line` milik 1xBet jatuh **di luar** 3 baris tersebut tetap tersedia di katalog Zeus, pertahankan 1 baris tambahan tersebut (`<= 4` baris/checkpoint) agar selisih harga *same-line* tetap terekam penuh.
+
+---
+
+### 13.3 Aljabar Divergensi Cross-Bookmaker & Guardrail Anti-Desync Skor
+Definisikan predikat sinkronisasi skor:
+$$\mathcal{I}_{\text{score}} = \begin{cases} \text{True}, & \text{phase} = \texttt{'pre\_match'} \\ (S_{H,\text{zeus}} = S_{H,\text{1x}}) \land (S_{A,\text{zeus}} = S_{A,\text{1x}}), & \text{phase} = \texttt{'live'} \end{cases}$$
+
+- **Jika $\mathcal{I}_{\text{score}} = \text{True}$ dan `ox_main` tersedia:**
+  - `voor_diff_main` $= \operatorname{round}(h_{\text{full}}^{\text{zeus,main}} - h^{\text{1x,main}}, 2)$
+  - Untuk setiap baris Zeus yang memiliki padanan garis $h = h_{\text{full}}$ pada `ox_rows` (`same_line`):
+    - `odds_home_diff` $= \operatorname{round}(O_{H,\text{zeus}} - O_{H,\text{1x}}, 4)$
+    - `odds_away_diff` $= \operatorname{round}(O_{A,\text{zeus}} - O_{A,\text{1x}}, 4)$
+    - `prob_home_novig_diff` $= \operatorname{round}(P_{H,\text{novig}}^{\text{zeus}} - P_{H,\text{novig}}^{\text{1x}}, 4)$
+    - `margin_diff_pct` $= \operatorname{round}(m_{\text{zeus}} - m_{\text{1x}}, 2)$
+- **Jika $\mathcal{I}_{\text{score}} = \text{False}$** (mis. salah satu bandar lebih lambat meng-update skor beberapa detik saat gol terjadi): data mentah Zeus dan kedua skor tetap disimpan, sedangkan seluruh 10 kolom selisih lintas-bandar (`ox_main_*`, `voor_diff_main`, `same_line_*`, `*_diff`) **wajib disetel ke `None`** demi mencegah distorsi perbandingan palsu `1.00` bola.
+
+---
+
+### 13.4 Hasil Kalkulasi Simulasi Python di Terminal (`sim_zeus_cross_book.py`)
+
+| Skenario Nyata / Uji | `phase` (`score_synced`) | Main Zeus vs Main 1xBet (`voor_diff`) | Contoh Selisih Harga *Same-Line* & Margin |
+| :--- | :---: | :---: | :--- |
+| **PSS Sleman vs Persita Tangerang** (`ec=1052`) | `pre_match` (`True`) | **`+0.75`** vs **`+0.50`** (`+0.25`) | Line `+0.50`: `Z=1.96/1.62` vs `1X=1.87/1.73` (`diff H=+0.0900, A=-0.1100`); Line `+0.75`: `margin_diff=-5.32%` (`Z 5.05%` vs `1X 10.37%`) |
+| **Everton vs Fulham** (`10874744`, *zero-crossing*) | `pre_match` (`True`) | **`-0.25`** vs **`-0.25`** (`0.00`) | Line `-0.25`: `diff H=+0.0080, A=-0.0240`; `pt=-0.25 -> rem=+0.25` dikonfirmasi konsisten |
+| **Shanghai Port vs Yunnan Yukun** (`ec=1164`) | `pre_match` (`True`) | **`-1.25`** vs **`-1.25`** (`0.00`) | Line `-1.25`: `Z=2.00/1.88 (3.19%)` vs `1X=1.90/1.74 (10.10%)` (`diff H=+0.1000, A=+0.1400, margin_diff=-6.91%`) |
+| **Kashiwa Reysol vs Avispa Fukuoka** (`1-0`) | `live` (`True`) | **`-1.25`** vs **`-1.25`** (`0.00`) | `pt=+0.25 -> rem=-0.25 -> full=-1.25`; `diff H=+0.0950, A=-0.0320, prob_diff=-0.0157` |
+| **Persebaya vs Persib** (`0-0`) | `live` (`True`) | **`+0.25`** vs **`+0.25`** (`0.00`) | Line `+0.25`: `Z=1.85/1.86 (7.82%)` vs `1X=1.92/1.88 (5.27%)` (`diff H=-0.0700, A=-0.0200, margin_diff=+2.55%`) |
+| **Guardrail Skor Desync** (`Z 1-0` vs `1X 0-0`) | `live` (`False`) | `-1.25` vs `-0.25` (`None`) | Seluruh 10 kolom selisih lintas-bandar disetel `None`; harga mentah Zeus (`2.14 / 1.76`, `rem=-0.25`, `full=-1.25`) tetap aman tersimpan |
+
+
+---
+
+### 13.5 Konversi Presisi Native Format Indo (`priceStyle="Indo"`) ke Decimal 4-Desimal
+
+Agar kei pasar Indo tersimpan tanpa pemotongan pembulatan `Euro` 2 desimal (di mana `Euro` menampilkan `1.75` baik untuk `-1.33` maupun `-1.34`), Zeus diambil pada `priceStyle = 'Indo'` dan dikonversi menggunakan fungsi deterministik berikut:
+
+$$\text{indo\_to\_decimal}(x) = \begin{cases} \operatorname{round}(1.0 + x,\; 4), & x \ge 1.0 \\ \operatorname{round}\!\left(1.0 + \frac{1.0}{|x|},\; 4\right), & x \le -1.0 \\ \text{None}\;(\text{invalid}), & -1.0 < x < 1.0 \end{cases}$$
+
+**Hasil Simulasi Terminal (`sim_zeus_indo.py`) pada Sampel Nyata Zeus:**
+
+| Sampel Uji | `odds_home_indo` \| `odds_away_indo` | `odds_home` \| `odds_away` (Decimal 4d) | `odds_diff` | `margin_pct` | `prob_home_novig` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Yenisey Live `pt=-0.50`** (`10944288`) | `-1.12` \| `-1.03` | `1.8929` \| `1.9709` | `0.0780` | `3.57%` | `0.5101` |
+| **Yenisey Live `pt=-0.25`** (`10944288`) | `+1.21` \| `-1.42` | `2.2100` \| `1.7042` | `0.5058` | `3.93%` | `0.4354` |
+| **Sampel `10845594`** (`-1.33` vs `+1.17`) | `-1.33` \| `+1.17` | `1.7519` \| `2.1700` | `0.4181` | `3.16%` | `0.5533` |
+| **Pergeseran Kei Tipis `0.01`** (`-1.34`) | `-1.34` \| `+1.17` | `1.7463` \| `2.1700` | `0.4237` | `3.35%` | `0.5541` |
+| **Even Money Boundary** | `-1.00` \| `+1.00` | `2.0000` \| `2.0000` | `0.0000` | `0.00%` | `0.5000` |
+
+*(Pada mode `priceStyle="Euro"`, nilai `odds_home_indo` dan `odds_away_indo` disimpan sebagai `None` agar kolom Indo selalu merepresentasikan angka asli native dari API tanpa inversi tak langsung.)*

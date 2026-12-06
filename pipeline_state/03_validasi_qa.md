@@ -1204,3 +1204,44 @@ Skrip QA menyimulasikan siklus hidup penuh **seluruh `2.205` pertandingan** mula
 
 12. **Verifikasi Akhir Regresi Penuh Test Suite:**
     - Jalankan `python3 -m unittest discover -s tests -v` dan pastikan seluruh **`96` unit test eksisting + seluruh unit test baru Live Telegram Alerts lulus `100%` hijau (`OK`)**.
+
+
+---
+
+## 13. Validasi QA Cross-Bookmaker Zeus vs 1xBet (Opsi A — Checkpoint Sinkron) (`backtester-qa`)
+
+**STATUS: LOLOS**
+
+Pengujian independen dijalankan di terminal menggunakan skrip `qa_zeus_cross_book.py` untuk mengaudit rumus penyetaraan garis (`handicap_line_full`), konservasi probabilitas *no-vig*, logika pencocokan identitas laga lintas-bandar, serta *guardrail* kegagalan operasional berdasarkan `pipeline_state/02_model_matematika.md` §13.
+
+### 13.1 Ringkasan Hasil Uji Stres & Edge Cases (`7 / 7` Lulus)
+
+| Kasus Uji & Edge Case | Skenario Input | Hasil Verifikasi | Status |
+| :--- | :--- | :--- | :---: |
+| **Konservasi Probabilitas Normal & Ekstrem** | `(1.86/1.95)`, `(1.01/50.00)`, `(25.00/1.03)`, `(2.00/1.88)` | `prob_home_novig + prob_away_novig == 1.000000` tanpa *ZeroDivisionError* | **LOLOS** |
+| **Penolakan Odds Tidak Valid / Terkunci** | `odds_home <= 1.0` (`1.0`, `0.95`) | Ditolak bersih (`None`) sebelum kalkulasi `1/O` | **LOLOS** |
+| **Stabilitas Tanda *Zero-Crossing* Pre-Match** | `Everton vs Fulham`: `pt in {+0.5, +0.25, 0.0, -0.25}` (`Home`) | Konversi `-pt` menghasilkan `{-0.50, -0.25, 0.00, +0.25}` identik 1xBet | **LOLOS** |
+| **Simetri Live *Reset-to-0:0*** | Skor `1-0`, `2-0`, `0-2`, `0-0`, `1-1` dengan `pt` positif/negatif/nol | `full = -pt - (S_H - S_A)` menghasilkan `-1.25`, `-2.50`, `+2.25`, `+0.25`, `0.00` | **LOLOS** |
+| **Guardrail *Score-Desync* Live** | Zeus `1-0` vs 1xBet `0-0` | `score_synced == False`; 10 kolom selisih lintas-bandar disupresi (`None`) | **LOLOS** |
+| **Pencocokan Nama Tim, `(n)`, Anti-Swap, & Zona Waktu** | `Shanghai Port (n)` (`100.0%`), `Persebaya Surabaya` vs `Persebaya 1927` (`78.3%`), pasangan tertukar, `UTC-4 + 4h = UTC`, diff `> 90m` | Laga valid diterima (`>= 75%`), pasangan tertukar & beda waktu `> 90m` ditolak | **LOLOS** |
+| **Redaksi Token & Ketahanan Kegagalan** | Kebocoran string token rahasia di log/alert | Ter-redaksi penuh (`<REDACTED_ZEUS_TOKEN>`); aman saat cooldown & HTTP 404 | **LOLOS** |
+
+### 13.2 Mandat Implementasi untuk Tahap 4 (`python-programmer`)
+1. Pastikan tabel `public.zeus_odds_snapshots` didefinisikan terpisah di `src/db/schema_zeus.sql` (dan dilampirkan idempoten di `src/db/schema.sql`), tanpa mengubah `REQUIRED_TABLES` 4-tabel inti pada `src/db/repository.py`.
+2. Pastikan `SupabaseRepository.save_zeus_odds_snapshot_rows` tahan terhadap HTTP 404 (ketika skema SQL belum dijalankan di Supabase), dengan jeda *retry* 60 detik & log ringkas per 30 menit agar tidak menumbangkan daemon 1xBet maupun membanjiri log.
+3. Pastikan request Zeus **tidak pernah memakai `PROXY_URL`**, selalu melalui Wi-Fi langsung dengan katalog `EventsQuery` di-cache TTL (`45s` Live, `300s` Pre-Match) terlindungi `asyncio.Lock`.
+4. Pastikan error `UNAUTHENTICATED` memicu paling banyak `1` alert Telegram per cooldown (`ZEUS_TOKEN_ALERT_COOLDOWN_SEC`), dengan **nol kebocoran token** dan **nol alert sinyal betting baru** di fase pengumpulan data.
+
+
+---
+
+### 13.3 Audit QA Format Native Indo & Keep-Alive Heartbeat (`backtester-qa`)
+
+**STATUS: LOLOS**
+
+Pengujian lanjutan dijalankan via `qa_zeus_indo.py` sebelum penerapan ke `src/`:
+
+1. **Penolakan Domain Indo Tidak Valid (`-1.0 < x < 1.0`):** Nilai `0.0`, `±0.5`, dan `±0.999` seluruhnya mengembalikan `None` tanpa *ZeroDivisionError*.
+2. **Konservasi Probabilitas:** Pasangan normal (`-1.12 / -1.03`), *high-kei* (`-2.50 / +2.10`), *even money* (`-1.00 / +1.00`), hingga ekstrem (`-50.0 / +40.0`) memenuhi `prob_home_novig + prob_away_novig == 1.0000` (`±1e-4`).
+3. **Presisi Monotonik Kei `0.01`:** `-1.33 -> 1.7519` dan `-1.34 -> 1.7463` tetap terbedakan (`1.7519 > 1.7463`), mengatasi kehilangan presisi pada `Euro` 2 desimal.
+4. **Guard Heartbeat Tanpa Kredensial:** Loop `/api/Auth/heartbeat` otomatis nonaktif saat `ZEUS_HEARTBEAT_COOKIE` dan `ZEUS_HEARTBEAT_AUTH_HEADER` kosong sehingga mencegah alert palsu `HTTP 401`, serta seluruh kredensial heartbeat ikut ter-redaksi di log.
