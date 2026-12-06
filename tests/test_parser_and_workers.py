@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from src.config import AppConfig
+from src.config import AppConfig, parse_proxy_url, redact_proxy_url
 from src.db.repository import InMemoryRepository, SupabaseRepository
 from src.rules.base import settle_asian_handicap_outcome
 from src.scraper.parser import (
@@ -22,7 +22,11 @@ from src.scraper.parser import (
     unwrap_games_feed,
 )
 from src.scraper.session import OneXBetSessionManager
-from src.workers.ft_settlement_worker import FTSettlementWorker
+from src.workers.ft_settlement_worker import (
+    FTSettlementWorker,
+    fetch_1xbet_results_by_champs,
+    search_1xbet_result_for_match,
+)
 from src.workers.prematch_scanner import PrematchScannerWorker
 
 
@@ -484,6 +488,76 @@ class TestParserAndWorkers(unittest.TestCase):
             reacquired = acquire_daemon_lock(lock_file)
             self.assertIsNotNone(reacquired)
             release_daemon_lock(reacquired)
+
+    def test_proxy_url_parsing_redaction_and_ft_worker_routing(self) -> None:
+        """Verify PROXY_URL normalization, redaction, and 1xBet FT settlement proxy routing."""
+        self.assertIsNone(parse_proxy_url(None))
+        self.assertIsNone(parse_proxy_url("   "))
+        self.assertEqual(
+            parse_proxy_url("PROXY_URL=http://user1:pass1:198.23.243.226:6361"),
+            "http://user1:pass1@198.23.243.226:6361",
+        )
+        self.assertEqual(
+            parse_proxy_url("http://198.23.243.226:6361:user1:pass1"),
+            "http://user1:pass1@198.23.243.226:6361",
+        )
+        self.assertEqual(
+            parse_proxy_url("http://user1:pass1@198.23.243.226:6361"),
+            "http://user1:pass1@198.23.243.226:6361",
+        )
+        self.assertEqual(
+            redact_proxy_url("http://user1:pass1@198.23.243.226:6361"),
+            "http://***@198.23.243.226:6361",
+        )
+
+        proxy_handlers_used = []
+
+        class _DummyResp:
+            def __init__(self, body: str) -> None:
+                self._b = body.encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._b
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return False
+
+        class _DummyOpener:
+            def open(self, req, timeout=15):
+                if "result1xzone" in req.full_url:
+                    return _DummyResp(json.dumps({"items": []}))
+                return _DummyResp(json.dumps({"sport": []}))
+
+        def fake_build_opener(*handlers):
+            for h in handlers:
+                proxies = getattr(h, "proxies", None)
+                if proxies is not None:
+                    proxy_handlers_used.append(dict(proxies))
+            return _DummyOpener()
+
+        proxy = "http://user1:pass1@198.23.243.226:6361"
+        with patch("src.workers.ft_settlement_worker.build_opener", side_effect=fake_build_opener):
+            fetch_1xbet_results_by_champs(
+                domain="https://1xlite-80041.com",
+                date_yyyymmdd="20261205",
+                champ_ids=[88637],
+                proxy_url=proxy,
+            )
+            search_1xbet_result_for_match(
+                domain="https://1xlite-80041.com",
+                home_team="Arsenal",
+                away_team="Chelsea",
+                kickoff_dt=datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc),
+                proxy_url=proxy,
+            )
+
+        self.assertEqual(len(proxy_handlers_used), 3)  # 1x result1xzone + 2x v1/search (home/away)
+        for pdict in proxy_handlers_used:
+            self.assertEqual(pdict.get("http"), proxy)
+            self.assertEqual(pdict.get("https"), proxy)
 
 
 if __name__ == "__main__":

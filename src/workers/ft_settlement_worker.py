@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from src.config import AppConfig
 from src.db.repository import (
@@ -387,6 +387,22 @@ def find_best_external_score_match(
 # -----------------------------------------------------------------------------
 
 
+def _fetch_json_with_optional_proxy(
+    url: str,
+    headers: Dict[str, str],
+    timeout: float,
+    proxy_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Fetch JSON over standard `urlopen`, routing through `proxy_url` when configured."""
+    req = Request(url, headers=headers)
+    if proxy_url:
+        opener = build_opener(ProxyHandler({"http": proxy_url, "https": proxy_url}))
+        with opener.open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    with urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def fetch_1xbet_results_by_champs(
     domain: str,
     date_yyyymmdd: str,
@@ -396,6 +412,7 @@ def fetch_1xbet_results_by_champs(
     language: str = "en",
     batch_size: int = 15,
     timeout: float = 15.0,
+    proxy_url: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     Fetch official 1xBet finished football results for a UTC date (`YYYYMMDD`) and a set
@@ -440,9 +457,9 @@ def fetch_1xbet_results_by_champs(
         )
         url = f"{domain.rstrip('/')}/service-api/result1xzone/web/api/v1/games?{params}"
         try:
-            req = Request(url, headers=headers)
-            with urlopen(req, timeout=timeout) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
+            payload = _fetch_json_with_optional_proxy(
+                url, headers=headers, timeout=timeout, proxy_url=proxy_url
+            )
         except Exception as exc:
             logger.warning(
                 "1xBet result1xzone fetch failed for %s (batch=%d): %s",
@@ -504,6 +521,7 @@ def search_1xbet_result_for_match(
     language: str = "en",
     threshold: float = 82.0,
     timeout: float = 12.0,
+    proxy_url: Optional[str] = None,
 ) -> Optional[FTScoreResolution]:
     """
     On-demand fallback query against 1xBet `/service-api/result/web/api/v1/search`
@@ -549,9 +567,9 @@ def search_1xbet_result_for_match(
         )
         url = f"{domain.rstrip('/')}/service-api/result/web/api/v1/search?{params}"
         try:
-            req = Request(url, headers=headers)
-            with urlopen(req, timeout=timeout) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
+            payload = _fetch_json_with_optional_proxy(
+                url, headers=headers, timeout=timeout, proxy_url=proxy_url
+            )
         except Exception as exc:
             logger.debug("1xBet v1/search failed for query=%r: %s", q_text, exc)
             continue
@@ -881,6 +899,7 @@ class MultiSourceFTResolver:
                 group_id=self.config.group_id,
                 country_id=self.config.country_id,
                 language=self.config.language,
+                proxy_url=self.config.proxy_url,
             )
             self._1xbet_fetched_champs.setdefault(d_key, set()).update(lids)
             bucket = self._1xbet_by_date.setdefault(d_key, [])
@@ -1046,6 +1065,7 @@ class MultiSourceFTResolver:
                 group_id=self.config.group_id,
                 language=self.config.language,
                 threshold=max(self.config.fuzzy_match_threshold, 80.0),
+                proxy_url=self.config.proxy_url,
             )
             if res_search is not None:
                 return res_search

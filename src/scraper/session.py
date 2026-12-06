@@ -13,7 +13,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode
 
-from src.config import AppConfig
+from src.config import AppConfig, redact_proxy_url
 from src.scraper.parser import BLACKLIST_KEYWORDS, unwrap_games_feed
 
 logger = logging.getLogger(__name__)
@@ -226,6 +226,10 @@ class OneXBetSessionManager:
                 urllib.request.ProxyHandler(
                     {"http": self.config.proxy_url, "https": self.config.proxy_url}
                 )
+            )
+            logger.info(
+                "Configured 1xBet urllib session proxy: %s",
+                redact_proxy_url(self.config.proxy_url),
             )
         self._urllib_opener = urllib.request.build_opener(*handlers)
         self._mode = "urllib"

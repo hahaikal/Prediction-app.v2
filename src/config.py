@@ -70,6 +70,69 @@ def _parse_bounded_timeout_env(raw_value: Optional[str], default: float = 8.0) -
     return min(8.0, max(1.0, val))
 
 
+def _looks_like_host(token: str) -> bool:
+    """Return True if `token` resembles an IPv4 address or hostname (contains '.' or is 'localhost')."""
+    lower = token.strip().lower()
+    return ("." in lower and " " not in lower) or lower == "localhost"
+
+
+def parse_proxy_url(raw_value: Optional[str]) -> Optional[str]:
+    """
+    Normalize `PROXY_URL` from `.env` into a valid RFC-3986 proxy URL.
+
+    Handles accidental duplicate `PROXY_URL=` prefixes and common 4-part provider
+    formats missing `@` (e.g. `http://user:pass:ip:port` or `ip:port:user:pass`),
+    converting them to `http://user:pass@ip:port` while preserving valid URLs.
+    """
+    if raw_value is None:
+        return None
+    cleaned = raw_value.strip().strip("'").strip('"').strip()
+    if not cleaned:
+        return None
+
+    while cleaned.upper().startswith("PROXY_URL="):
+        cleaned = cleaned.split("=", 1)[1].strip().strip("'").strip('"').strip()
+    if not cleaned:
+        return None
+
+    if "://" in cleaned:
+        scheme, rest = cleaned.split("://", 1)
+        scheme = scheme.strip().lower()
+    else:
+        scheme, rest = "http", cleaned
+
+    path_suffix = ""
+    if "/" in rest and "@" not in rest.split("/", 1)[0]:
+        authority, path_rest = rest.split("/", 1)
+        path_suffix = f"/{path_rest}" if path_rest else ""
+    else:
+        authority = rest
+
+    if "@" not in authority and "[" not in authority:
+        parts = authority.split(":")
+        if len(parts) == 4:
+            p0, p1, p2, p3 = parts
+            if p3.isdigit() and 1 <= int(p3) <= 65535 and _looks_like_host(p2):
+                authority = f"{p0}:{p1}@{p2}:{p3}"
+            elif p1.isdigit() and 1 <= int(p1) <= 65535 and _looks_like_host(p0):
+                authority = f"{p2}:{p3}@{p0}:{p1}"
+            elif p3.isdigit() and 1 <= int(p3) <= 65535:
+                authority = f"{p0}:{p1}@{p2}:{p3}"
+
+    return f"{scheme}://{authority}{path_suffix}"
+
+
+def redact_proxy_url(proxy_url: Optional[str]) -> str:
+    """Return proxy URL with credentials redacted (`scheme://***@host:port`) for safe logging."""
+    if not proxy_url:
+        return ""
+    if "@" not in proxy_url or "://" not in proxy_url:
+        return proxy_url
+    scheme, rest = proxy_url.split("://", 1)
+    _, host_part = rest.rsplit("@", 1)
+    return f"{scheme}://***@{host_part}"
+
+
 _LIVE_MODE_OPSI_B_AND_D_ALIASES: frozenset[str] = frozenset(
     {
         "OPSI_B_AND_D",
@@ -194,7 +257,7 @@ class AppConfig:
         if resolved_env is not None:
             load_dotenv(resolved_env)
         domain = os.getenv("ONEXBET_DOMAIN", "https://1xbetjap.com").rstrip("/")
-        proxy = os.getenv("PROXY_URL", "").strip() or None
+        proxy = parse_proxy_url(os.getenv("PROXY_URL"))
         raw_live_mode = (
             (os.getenv("TELEGRAM_LIVE_MODE") or "").strip()
             or (os.getenv("LIVE_TELEGRAM_ALERT_MODE") or "").strip()
