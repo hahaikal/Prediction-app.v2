@@ -224,6 +224,26 @@ class AppConfig:
     telegram_alerts_enabled: bool = True
     telegram_timeout_sec: float = 8.0
     telegram_live_mode: str = "OPSI_B_AND_D"
+    zeus_enabled: bool = True
+    zeus_api_url: str = "https://queennew-prod.llkkbbzz22.com/api"
+    zeus_token: str = ""
+    zeus_price_style: str = "Indo"
+    zeus_events_hash: str = "21a58973cc890d563921d09e95f3c778c13deb6c4b30720b21f1a668848ecec4"
+    zeus_results_hash: str = "6c365ca0c96a8ad646bf584502ac39c7c27b7454ea4ddf7e91a0dca4bc25ee02"
+    zeus_odds_hash: str = "a7b8c2d3084b3d374e3e9f869c7986a21f242d4d26cd566cc8b692f84e019731"
+    zeus_timeout_sec: float = 12.0
+    zeus_catalog_ttl_prematch_sec: float = 300.0
+    zeus_catalog_ttl_live_sec: float = 45.0
+    zeus_match_similarity_threshold: float = 75.0
+    zeus_token_alert_cooldown_sec: float = 14400.0
+    zeus_heartbeat_url: str = "https://sportsbook-auth.llkkbbzz22.com/api/Auth/heartbeat"
+    zeus_heartbeat_origin: str = "https://sports-sbomaind-play.llkkbbzz22.com"
+    zeus_heartbeat_cookie: str = ""
+    zeus_heartbeat_auth_header: str = ""
+    zeus_heartbeat_sid: str = ""
+    zeus_heartbeat_interval_sec: float = 300.0
+    zeus_token_refresh_url: str = "https://sportsbook-auth.llkkbbzz22.com/api/OddsApi/getOddsApiToken"
+    zeus_token_refresh_interval_sec: float = 1200.0
 
     @property
     def is_telegram_ready(self) -> bool:
@@ -238,6 +258,34 @@ class AppConfig:
     def is_telegram_live_enabled(self) -> bool:
         """Return `True` when live alert evaluation is active (`telegram_live_mode != 'DISABLED'`)."""
         return parse_telegram_live_mode(self.telegram_live_mode) != "DISABLED"
+
+    @property
+    def is_zeus_ready(self) -> bool:
+        """Return `True` when Zeus synchronized collection is enabled and has URL + token."""
+        return bool(
+            self.zeus_enabled
+            and self.zeus_api_url.strip()
+            and self.zeus_token.strip()
+        )
+
+    @property
+    def is_zeus_heartbeat_ready(self) -> bool:
+        """Return `True` when Zeus session keep-alive heartbeat has auth cookie or header."""
+        return bool(
+            self.is_zeus_ready
+            and self.zeus_heartbeat_url.strip()
+            and (self.zeus_heartbeat_cookie.strip() or self.zeus_heartbeat_auth_header.strip())
+        )
+
+    @property
+    def is_zeus_token_refresh_ready(self) -> bool:
+        """Return `True` when auto-refresh via `getOddsApiToken` has endpoint + auth credentials."""
+        return bool(
+            self.zeus_enabled
+            and self.zeus_api_url.strip()
+            and self.zeus_token_refresh_url.strip()
+            and (self.zeus_heartbeat_auth_header.strip() or self.zeus_heartbeat_cookie.strip())
+        )
 
     @classmethod
     def from_env(cls, env_file: Optional[str | Path] = None) -> "AppConfig":
@@ -300,5 +348,84 @@ class AppConfig:
             ),
             telegram_live_mode=parse_telegram_live_mode(
                 raw_live_mode, default="OPSI_B_AND_D"
+            ),
+            zeus_enabled=_parse_bool_env(os.getenv("ZEUS_ENABLED"), default=True),
+            zeus_api_url=(
+                os.getenv("ZEUS_API_URL", "https://queennew-prod.llkkbbzz22.com/api")
+                .strip()
+                .rstrip("/")
+                or "https://queennew-prod.llkkbbzz22.com/api"
+            ),
+            zeus_token=os.getenv("ZEUS_TOKEN", "").strip().strip("'").strip('"'),
+            zeus_price_style=(
+                "Euro"
+                if (os.getenv("ZEUS_PRICE_STYLE", "Indo").strip().lower() == "euro")
+                else "Indo"
+            ),
+            zeus_events_hash=(
+                os.getenv(
+                    "ZEUS_EVENTS_HASH",
+                    "21a58973cc890d563921d09e95f3c778c13deb6c4b30720b21f1a668848ecec4",
+                ).strip()
+                or "21a58973cc890d563921d09e95f3c778c13deb6c4b30720b21f1a668848ecec4"
+            ),
+            zeus_results_hash=(
+                os.getenv(
+                    "ZEUS_RESULTS_HASH",
+                    "6c365ca0c96a8ad646bf584502ac39c7c27b7454ea4ddf7e91a0dca4bc25ee02",
+                ).strip()
+                or "6c365ca0c96a8ad646bf584502ac39c7c27b7454ea4ddf7e91a0dca4bc25ee02"
+            ),
+            zeus_odds_hash=(
+                os.getenv(
+                    "ZEUS_ODDS_HASH",
+                    "a7b8c2d3084b3d374e3e9f869c7986a21f242d4d26cd566cc8b692f84e019731",
+                ).strip()
+                or "a7b8c2d3084b3d374e3e9f869c7986a21f242d4d26cd566cc8b692f84e019731"
+            ),
+            zeus_timeout_sec=max(2.0, float(os.getenv("ZEUS_TIMEOUT_SEC", "12.0"))),
+            zeus_catalog_ttl_prematch_sec=max(
+                30.0, float(os.getenv("ZEUS_CATALOG_TTL_PREMATCH_SEC", "300.0"))
+            ),
+            zeus_catalog_ttl_live_sec=max(
+                10.0, float(os.getenv("ZEUS_CATALOG_TTL_LIVE_SEC", "45.0"))
+            ),
+            zeus_match_similarity_threshold=float(
+                os.getenv("ZEUS_MATCH_SIMILARITY_THRESHOLD", "75.0")
+            ),
+            zeus_token_alert_cooldown_sec=max(
+                60.0, float(os.getenv("ZEUS_TOKEN_ALERT_COOLDOWN_SEC", "14400.0"))
+            ),
+            zeus_heartbeat_url=(
+                os.getenv(
+                    "ZEUS_HEARTBEAT_URL",
+                    "https://sportsbook-auth.llkkbbzz22.com/api/Auth/heartbeat",
+                ).strip()
+                or "https://sportsbook-auth.llkkbbzz22.com/api/Auth/heartbeat"
+            ),
+            zeus_heartbeat_origin=(
+                os.getenv(
+                    "ZEUS_HEARTBEAT_ORIGIN",
+                    "https://sports-sbomaind-play.llkkbbzz22.com",
+                )
+                .strip()
+                .rstrip("/")
+                or "https://sports-sbomaind-play.llkkbbzz22.com"
+            ),
+            zeus_heartbeat_cookie=os.getenv("ZEUS_HEARTBEAT_COOKIE", "").strip().strip("'").strip('"'),
+            zeus_heartbeat_auth_header=os.getenv("ZEUS_HEARTBEAT_AUTH_HEADER", "").strip().strip("'").strip('"'),
+            zeus_heartbeat_sid=os.getenv("ZEUS_HEARTBEAT_SID", "").strip().strip("'").strip('"'),
+            zeus_heartbeat_interval_sec=max(
+                30.0, float(os.getenv("ZEUS_HEARTBEAT_INTERVAL_SEC", "300.0"))
+            ),
+            zeus_token_refresh_url=(
+                os.getenv(
+                    "ZEUS_TOKEN_REFRESH_URL",
+                    "https://sportsbook-auth.llkkbbzz22.com/api/OddsApi/getOddsApiToken",
+                ).strip()
+                or "https://sportsbook-auth.llkkbbzz22.com/api/OddsApi/getOddsApiToken"
+            ),
+            zeus_token_refresh_interval_sec=max(
+                60.0, float(os.getenv("ZEUS_TOKEN_REFRESH_INTERVAL_SEC", "1200.0"))
             ),
         )

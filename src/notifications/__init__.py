@@ -15,6 +15,7 @@ if TYPE_CHECKING:
         format_live_alert_html,
         format_live_portfolio_telegram_html,
         format_prematch_alert_html,
+        format_zeus_token_alert_html,
         validate_telegram_html,
     )
 
@@ -28,6 +29,7 @@ __all__ = [
     "format_live_alert_html",
     "format_live_portfolio_telegram_html",
     "format_prematch_alert_html",
+    "format_zeus_token_alert_html",
     "validate_telegram_html",
 ]
 

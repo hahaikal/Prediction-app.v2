@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from src.config import AppConfig
 from src.db.repository import (
@@ -45,6 +46,12 @@ from src.scraper.parser import (
     unwrap_games_feed,
 )
 from src.scraper.session import OneXBetSessionManager
+from src.scraper.zeus_client import (
+    ZeusClient,
+    ZeusUnauthenticatedError,
+    parse_zeus_odds_snapshot,
+    redact_zeus_token,
+)
 from src.workers.ft_settlement_worker import compute_team_similarity
 
 logger = logging.getLogger(__name__)
@@ -98,6 +105,7 @@ class CheckpointTrackerWorker:
         session: OneXBetSessionManager,
         repository: DatabaseRepository,
         notifier: Optional[TelegramNotifier] = None,
+        zeus_client: Optional[ZeusClient] = None,
     ) -> None:
         self.config = config
         self.session = session
@@ -105,10 +113,21 @@ class CheckpointTrackerWorker:
         self.notifier = (
             notifier if notifier is not None else TelegramNotifier.from_config(config)
         )
+        self.zeus_client: Optional[ZeusClient] = (
+            zeus_client
+            if zeus_client is not None
+            else (ZeusClient(config) if config.is_zeus_ready else None)
+        )
         concurrency = max(1, int(self.config.worker_concurrency))
         self._live_semaphore = asyncio.Semaphore(concurrency)
         self._prematch_semaphore = asyncio.Semaphore(concurrency)
         self._match_locks: Dict[int, asyncio.Lock] = {}
+        self._zeus_alert_lock = asyncio.Lock()
+        self._zeus_last_token_alert_mono: float = 0.0
+        self._zeus_unauthenticated_active: bool = False
+        self._recent_ox_captures: Dict[
+            Tuple[int, str], Tuple[float, List[Dict[str, Any]], Dict[str, Any]]
+        ] = {}
 
     def _get_match_lock(self, const_id: int) -> asyncio.Lock:
         lock = self._match_locks.get(const_id)
@@ -247,13 +266,14 @@ class CheckpointTrackerWorker:
                 elapsed += retry_step
                 continue
 
-            rows, _ = parse_game_events_snapshot(
+            rows, meta = parse_game_events_snapshot(
                 payload,
                 const_id=const_id,
                 checkpoint_tag=checkpoint_tag,
                 phase=phase,
                 config=self.config,
             )
+            ox_done_mono = time.monotonic()
             if not rows:
                 logger.warning(
                     "No valid unblocked handicap lines found for const_id=%d at %s",
@@ -262,6 +282,11 @@ class CheckpointTrackerWorker:
                 )
                 return False
 
+            self._recent_ox_captures[(const_id, checkpoint_tag)] = (
+                ox_done_mono,
+                rows,
+                meta,
+            )
             await asyncio.to_thread(self.repository.save_odds_snapshot_rows, rows)
             logger.info(
                 "Saved %d snapshot rows for const_id=%d at checkpoint=%s",
@@ -270,6 +295,228 @@ class CheckpointTrackerWorker:
                 checkpoint_tag,
             )
             return True
+
+    def _mark_zeus_healthy(self) -> None:
+        """Reset token-alert state once a subsequent Zeus call succeeds."""
+        if self._zeus_unauthenticated_active:
+            self._zeus_unauthenticated_active = False
+            logger.info("Zeus session token recovered and returned valid data.")
+
+    async def _handle_zeus_unauthenticated(self, reason: str) -> None:
+        """
+        Emit at most ONE Telegram warning per `zeus_token_alert_cooldown_sec` when
+        `ZEUS_TOKEN` returns `UNAUTHENTICATED`, never leaking the token string.
+        """
+        async with self._zeus_alert_lock:
+            now_mono = time.monotonic()
+            cooldown = max(60.0, float(self.config.zeus_token_alert_cooldown_sec))
+            should_alert = (not self._zeus_unauthenticated_active) or (
+                now_mono - self._zeus_last_token_alert_mono >= cooldown
+            )
+            if not should_alert:
+                return
+            self._zeus_unauthenticated_active = True
+            self._zeus_last_token_alert_mono = now_mono
+
+        active_token = (
+            self.zeus_client.config.zeus_token
+            if self.zeus_client is not None
+            else self.config.zeus_token
+        )
+        safe_reason = redact_zeus_token(reason, active_token)
+        logger.warning(
+            "Zeus collector received UNAUTHENTICATED (%s). Sending Telegram token notice; 1xBet tracking continues.",
+            safe_reason,
+        )
+        try:
+            await self.notifier.send_zeus_token_alert_async(
+                api_url=self.config.zeus_api_url,
+                reason=safe_reason,
+            )
+        except Exception as tg_exc:
+            logger.warning("Isolated Telegram Zeus-token alert failure: %s", tg_exc)
+
+    async def _prefetch_zeus_odds(
+        self,
+        match: Mapping[str, Any],
+        is_live: bool,
+        cached_zeus_id: Optional[int],
+    ) -> Optional[Tuple[Dict[str, Any], float, List[Dict[str, Any]], float]]:
+        """Resolve Zeus event ID and fetch `OddsQuery` (`priceStyle='Euro'`)."""
+        if self.zeus_client is None:
+            return None
+        resolved = await self.zeus_client.resolve_event_for_match(
+            match=match,
+            is_live=is_live,
+            cached_zeus_id=cached_zeus_id,
+        )
+        if resolved is None:
+            return None
+        zeus_event, similarity = resolved
+        event_odds = await self.zeus_client.fetch_event_odds(
+            zeus_event_id=int(zeus_event["id"]),
+            is_live=is_live,
+        )
+        zeus_done_mono = time.monotonic()
+        self._mark_zeus_healthy()
+        return zeus_event, similarity, event_odds, zeus_done_mono
+
+    async def _persist_zeus_capture(
+        self,
+        *,
+        const_id: int,
+        checkpoint_tag: str,
+        phase: str,
+        match: Mapping[str, Any],
+        zeus_payload: Optional[Tuple[Dict[str, Any], float, List[Dict[str, Any]], float]],
+        ox_capture: Optional[Tuple[float, List[Dict[str, Any]], Dict[str, Any]]],
+        zeus_state_out: Dict[str, Any],
+    ) -> int:
+        """Align Zeus odds with 1xBet rows and persist to `zeus_odds_snapshots`."""
+        if zeus_payload is None:
+            return 0
+        zeus_event, similarity, event_odds, zeus_done_mono = zeus_payload
+        zeus_eid = int(zeus_event["id"])
+        zeus_state_out["zeus_event_id"] = zeus_eid
+        zeus_state_out["zeus_match_similarity"] = similarity
+
+        if not event_odds:
+            return 0
+
+        if ox_capture is not None:
+            ox_done_mono, ox_rows, ox_meta = ox_capture
+            delta_ms: Optional[int] = int(round((zeus_done_mono - ox_done_mono) * 1000))
+            ox_sh = int(ox_meta.get("score_home") or 0)
+            ox_sa = int(ox_meta.get("score_away") or 0)
+        else:
+            ox_rows = await asyncio.to_thread(
+                self.repository.list_odds_snapshots, [checkpoint_tag], [const_id]
+            )
+            delta_ms = None
+            ox_sh = int(ox_rows[0].get("score_home") or 0) if ox_rows else 0
+            ox_sa = int(ox_rows[0].get("score_away") or 0) if ox_rows else 0
+
+        rows = parse_zeus_odds_snapshot(
+            const_id=const_id,
+            zeus_event=zeus_event,
+            event_odds=event_odds,
+            checkpoint_tag=checkpoint_tag,
+            phase=phase,
+            ox_rows=ox_rows,
+            ox_score_home=ox_sh,
+            ox_score_away=ox_sa,
+            match_similarity=similarity,
+            capture_delta_ms=delta_ms,
+            config=self.config,
+        )
+        if not rows:
+            return 0
+
+        await asyncio.to_thread(self.repository.save_zeus_odds_snapshot_rows, rows)
+        logger.info(
+            "Saved %d Zeus snapshot rows for const_id=%d (zeus_id=%d, cp=%s, sim=%.1f%%, delta_ms=%s)",
+            len(rows),
+            const_id,
+            zeus_eid,
+            checkpoint_tag,
+            similarity,
+            delta_ms,
+        )
+        return len(rows)
+
+    async def _run_checkpoint_with_zeus(
+        self,
+        *,
+        const_id: int,
+        game_id: int,
+        checkpoint_tag: str,
+        phase: str,
+        is_instant_goal: bool,
+        match: Mapping[str, Any],
+        cached_zeus_id: Optional[int],
+        zeus_state_out: Dict[str, Any],
+    ) -> bool:
+        """
+        Execute 1xBet checkpoint capture and synchronized Zeus Opsi-A capture cleanly:
+        - Normal checkpoints (`PRE_*`, `LIVE_*`): run 1xBet + Zeus concurrently via `asyncio.gather`.
+        - `GOAL_*_INSTANT`: wait for 1xBet unlocked market first, then immediately fetch Zeus.
+        Never allows any Zeus error to block or fail 1xBet checkpoint saving.
+        """
+        self._recent_ox_captures.pop((const_id, checkpoint_tag), None)
+        is_live = phase == "live"
+        ox_coro = self.capture_checkpoint_snapshot(
+            const_id=const_id,
+            game_id=game_id,
+            checkpoint_tag=checkpoint_tag,
+            phase=phase,
+            is_instant_goal=is_instant_goal,
+        )
+
+        if self.zeus_client is None:
+            saved = bool(await ox_coro)
+            self._recent_ox_captures.pop((const_id, checkpoint_tag), None)
+            return saved
+
+        zeus_payload: Optional[Tuple[Dict[str, Any], float, List[Dict[str, Any]], float]] = None
+        if not is_instant_goal:
+            ox_res, z_res = await asyncio.gather(
+                ox_coro,
+                self._prefetch_zeus_odds(match, is_live=is_live, cached_zeus_id=cached_zeus_id),
+                return_exceptions=True,
+            )
+            ox_capture = self._recent_ox_captures.pop((const_id, checkpoint_tag), None)
+            if isinstance(ox_res, BaseException):
+                raise ox_res
+            saved = bool(ox_res)
+            if isinstance(z_res, ZeusUnauthenticatedError):
+                await self._handle_zeus_unauthenticated(str(z_res))
+            elif isinstance(z_res, BaseException):
+                logger.warning(
+                    "Isolated Zeus fetch warning for const_id=%d (%s): %s",
+                    const_id,
+                    checkpoint_tag,
+                    redact_zeus_token(str(z_res), self.config.zeus_token),
+                )
+            else:
+                zeus_payload = z_res
+        else:
+            saved = bool(await ox_coro)
+            ox_capture = self._recent_ox_captures.pop((const_id, checkpoint_tag), None)
+            if saved:
+                try:
+                    zeus_payload = await self._prefetch_zeus_odds(
+                        match, is_live=is_live, cached_zeus_id=cached_zeus_id
+                    )
+                except ZeusUnauthenticatedError as auth_exc:
+                    await self._handle_zeus_unauthenticated(str(auth_exc))
+                except Exception as z_exc:
+                    logger.warning(
+                        "Isolated Zeus goal fetch warning for const_id=%d (%s): %s",
+                        const_id,
+                        checkpoint_tag,
+                        redact_zeus_token(str(z_exc), self.config.zeus_token),
+                    )
+
+        if saved and zeus_payload is not None:
+            try:
+                await self._persist_zeus_capture(
+                    const_id=const_id,
+                    checkpoint_tag=checkpoint_tag,
+                    phase=phase,
+                    match=match,
+                    zeus_payload=zeus_payload,
+                    ox_capture=ox_capture,
+                    zeus_state_out=zeus_state_out,
+                )
+            except Exception as persist_exc:
+                logger.warning(
+                    "Isolated Zeus snapshot persist warning for const_id=%d (%s): %s",
+                    const_id,
+                    checkpoint_tag,
+                    redact_zeus_token(str(persist_exc), self.config.zeus_token),
+                )
+
+        return saved
 
     async def _evaluate_and_dispatch_pre10m_alerts(
         self,
@@ -634,14 +881,20 @@ class CheckpointTrackerWorker:
                     return 0
 
                 local_triggered = 0
+                raw_z_id = existing_raw.get("zeus_event_id")
+                cached_zeus_id = int(raw_z_id) if raw_z_id is not None else None
+                zeus_state_out: Dict[str, Any] = {}
                 for tag in due_tags:
                     try:
-                        saved = await self.capture_checkpoint_snapshot(
+                        saved = await self._run_checkpoint_with_zeus(
                             const_id=const_id,
                             game_id=int(game_id),
                             checkpoint_tag=tag,
                             phase="pre_match",
                             is_instant_goal=False,
+                            match=fresh,
+                            cached_zeus_id=zeus_state_out.get("zeus_event_id") or cached_zeus_id,
+                            zeus_state_out=zeus_state_out,
                         )
                         if saved:
                             state.mark_checkpoint_completed(tag)
@@ -656,7 +909,7 @@ class CheckpointTrackerWorker:
                             exc,
                         )
 
-                merged_state = {**existing_raw, **state.to_dict()}
+                merged_state = {**existing_raw, **zeus_state_out, **state.to_dict()}
 
                 if "PRE_10M" in state.completed_checkpoints and not bool(
                     existing_raw.get("prematch_alert_evaluated")
@@ -830,15 +1083,21 @@ class CheckpointTrackerWorker:
 
                 local_triggered = 0
                 captured_live_alert_tags: List[str] = []
+                raw_z_id = existing_raw.get("zeus_event_id")
+                cached_zeus_id = int(raw_z_id) if raw_z_id is not None else None
+                zeus_state_out: Dict[str, Any] = {}
                 for tag in due_tags:
                     is_instant = tag.endswith("_INSTANT")
                     try:
-                        saved = await self.capture_checkpoint_snapshot(
+                        saved = await self._run_checkpoint_with_zeus(
                             const_id=const_id,
                             game_id=live_game_id,
                             checkpoint_tag=tag,
                             phase="live",
                             is_instant_goal=is_instant,
+                            match=fresh,
+                            cached_zeus_id=zeus_state_out.get("zeus_event_id") or cached_zeus_id,
+                            zeus_state_out=zeus_state_out,
                         )
                         if saved:
                             state.mark_checkpoint_completed(tag)
@@ -857,7 +1116,7 @@ class CheckpointTrackerWorker:
 
                 state.check_and_finalize_cutoff(match_minute)
 
-                merged_state: Dict[str, Any] = {**existing_raw, **state.to_dict()}
+                merged_state: Dict[str, Any] = {**existing_raw, **zeus_state_out, **state.to_dict()}
                 if first_goal_minute is not None:
                     merged_state["first_goal_minute"] = first_goal_minute
                 if state.status == "awaiting_ft":
@@ -973,9 +1232,69 @@ class CheckpointTrackerWorker:
                 logger.error("CheckpointTrackerWorker prematch loop error: %s", exc)
             await asyncio.sleep(self.config.prematch_poll_interval_sec)
 
+    async def _run_zeus_heartbeat_loop(self) -> None:
+        """Keep-alive background loop calling `/api/Auth/heartbeat` when auth headers are configured."""
+        interval = max(30.0, float(self.config.zeus_heartbeat_interval_sec))
+        logged_ok = False
+        paused_creds: Optional[Tuple[str, str, str]] = None
+        while True:
+            if self.zeus_client is not None:
+                self.zeus_client.maybe_reload_env_credentials()
+                cfg = self.zeus_client.config
+                if cfg.is_zeus_heartbeat_ready or cfg.is_zeus_token_refresh_ready:
+                    current_creds = (
+                        cfg.zeus_heartbeat_auth_header.strip(),
+                        cfg.zeus_heartbeat_sid.strip(),
+                        cfg.zeus_heartbeat_cookie.strip(),
+                    )
+                    if paused_creds is not None:
+                        if paused_creds == current_creds:
+                            await asyncio.sleep(interval)
+                            continue
+                        logger.info("Detected updated Zeus heartbeat credentials in .env; resuming heartbeat.")
+                        paused_creds = None
+
+                    try:
+                        if cfg.is_zeus_heartbeat_ready:
+                            await self.zeus_client.send_heartbeat()
+                            if not logged_ok:
+                                logger.info("Zeus keep-alive heartbeat OK (interval=%ds)", int(interval))
+                                logged_ok = True
+                        if cfg.is_zeus_token_refresh_ready:
+                            refresh_interval = max(60.0, float(cfg.zeus_token_refresh_interval_sec))
+                            last_ref = self.zeus_client._last_token_refresh_mono
+                            if last_ref == 0.0 or (time.monotonic() - last_ref) >= refresh_interval:
+                                await self.zeus_client.refresh_odds_token(force=True)
+                                self._mark_zeus_healthy()
+                    except ZeusUnauthenticatedError:
+                        logged_ok = False
+                        paused_creds = current_creds
+                        logger.warning(
+                            "Zeus auth/heartbeat returned 401 (auth/sid rotated or expired); "
+                            "pausing heartbeat & auto-refresh until ZEUS_HEARTBEAT_AUTH_HEADER/SID is updated in .env"
+                        )
+                    except Exception as exc:
+                        logged_ok = False
+                        logger.warning(
+                            "Isolated Zeus heartbeat/refresh warning: %s",
+                            redact_zeus_token(
+                                str(exc),
+                                cfg.zeus_token,
+                                cfg.zeus_heartbeat_cookie,
+                                cfg.zeus_heartbeat_auth_header,
+                                cfg.zeus_heartbeat_sid,
+                            ),
+                        )
+            await asyncio.sleep(interval)
+
     async def run_forever(self) -> None:
-        """Run independent concurrent Live and Pre-Match loops via `asyncio.gather`."""
-        await asyncio.gather(
+        """Run independent concurrent Live, Pre-Match, and optional Zeus Heartbeat/Refresh loops."""
+        tasks: List[Any] = [
             self._run_live_loop(),
             self._run_prematch_loop(),
-        )
+        ]
+        if self.zeus_client is not None and (
+            self.config.is_zeus_heartbeat_ready or self.config.is_zeus_token_refresh_ready
+        ):
+            tasks.append(self._run_zeus_heartbeat_loop())
+        await asyncio.gather(*tasks)

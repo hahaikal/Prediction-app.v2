@@ -12,6 +12,7 @@ from typing import IO, Optional
 from src.config import AppConfig
 from src.db.repository import build_repository
 from src.scraper.session import OneXBetSessionManager
+from src.scraper.zeus_client import ZeusClient
 from src.workers.checkpoint_tracker import CheckpointTrackerWorker
 from src.workers.ft_settlement_worker import FTSettlementWorker
 from src.workers.prematch_scanner import PrematchScannerWorker
@@ -77,9 +78,35 @@ async def run_daemon(lock_path: Path = DEFAULT_LOCK_PATH) -> None:
     config = AppConfig.from_env()
     repository = build_repository(config, enable_cache=True, enable_backup_mirror=False)
     session = OneXBetSessionManager(config)
+    zeus_client: Optional[ZeusClient] = ZeusClient(config) if config.is_zeus_ready else None
+    if zeus_client is not None:
+        hb_status = (
+            f"heartbeat=active ({int(config.zeus_heartbeat_interval_sec)}s)"
+            if config.is_zeus_heartbeat_ready
+            else "heartbeat=standby (no ZEUS_HEARTBEAT_COOKIE/AUTH_HEADER)"
+        )
+        refresh_status = (
+            f"auto_refresh=active ({int(config.zeus_token_refresh_interval_sec)}s)"
+            if config.is_zeus_token_refresh_ready
+            else "auto_refresh=standby"
+        )
+        logger.info(
+            "Zeus cross-bookmaker collector enabled (Opsi A, priceStyle=%s, %s, %s) -> %s",
+            config.zeus_price_style,
+            hb_status,
+            refresh_status,
+            config.zeus_api_url,
+        )
+    else:
+        logger.info("Zeus cross-bookmaker collector disabled (ZEUS_ENABLED=false or empty ZEUS_TOKEN).")
 
     scanner = PrematchScannerWorker(config=config, session=session, repository=repository)
-    tracker = CheckpointTrackerWorker(config=config, session=session, repository=repository)
+    tracker = CheckpointTrackerWorker(
+        config=config,
+        session=session,
+        repository=repository,
+        zeus_client=zeus_client,
+    )
     settler = FTSettlementWorker(config=config, repository=repository)
 
     try:

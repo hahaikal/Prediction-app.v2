@@ -803,6 +803,37 @@ def format_live_alert_html(
 format_live_portfolio_telegram_html = format_live_alert_html
 
 
+def format_zeus_token_alert_html(
+    api_url: str,
+    reason: str,
+    detected_at_utc: Optional[datetime] = None,
+) -> str:
+    """
+    Format a concise operational Telegram HTML alert when `ZEUS_TOKEN` returns
+    `UNAUTHENTICATED` (never includes secret token values).
+    """
+    ts_utc = (detected_at_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ts_wib = ts_utc.astimezone(_WIB_TZ)
+    day_name = _WIB_DAY_NAMES_ID[ts_wib.weekday()]
+    clean_url = _truncate_plain(str(api_url or "https://queennew-prod.llkkbbzz22.com/api"), 160)
+    clean_reason = _truncate_plain(str(reason or "UNAUTHENTICATED"), 220)
+
+    rendered = "\n".join(
+        [
+            "🔑 <b>PERINGATAN OPERASIONAL: ZEUS_TOKEN PUTUS (UNAUTHENTICATED)</b>",
+            "",
+            f"🕒 <b>Waktu Deteksi:</b> <code>{ts_wib.strftime('%Y-%m-%d %H:%M:%S')}</code> WIB ({_esc(day_name)})",
+            f"🌐 <b>Endpoint Zeus:</b> <code>{_esc(clean_url)}</code>",
+            f"⚠️ <b>Detail:</b> <code>{_esc(clean_reason)}</code>",
+            "",
+            "ℹ️ <b>Status Bot:</b> Pengumpulan data <b>1xBet</b> dan alert sinyal 1xBet tetap berjalan normal tanpa gangguan.",
+            "🛠️ <b>Tindakan:</b> Login ulang ke situs Zeus di browser (via Wi-Fi), salin <code>token</code> terbaru dari tab Network ke <code>.env</code> (<code>ZEUS_TOKEN=...</code>), lalu restart daemon.",
+        ]
+    )
+    validate_telegram_html(rendered)
+    return rendered
+
+
 # =============================================================================
 # Pure Stdlib Telegram Bot API HTTP Client
 # =============================================================================
@@ -1206,6 +1237,41 @@ class TelegramNotifier:
             self.send_live_portfolio_alert,
             portfolio,
             is_test_alert=is_test_alert,
+        )
+
+    def send_zeus_token_alert(
+        self,
+        *,
+        api_url: str,
+        reason: str,
+        detected_at_utc: Optional[datetime] = None,
+    ) -> TelegramSendResult:
+        """Send an operational HTML notice to Telegram when `ZEUS_TOKEN` expires/is kicked."""
+        try:
+            html_card = format_zeus_token_alert_html(
+                api_url=api_url,
+                reason=reason,
+                detected_at_utc=detected_at_utc,
+            )
+        except Exception as fmt_exc:
+            err_str = f"format_error: {fmt_exc}"
+            logger.warning("Failed formatting Zeus token alert HTML: %s", err_str)
+            return TelegramSendResult(sent=False, dry_run=False, attempts=0, error=err_str)
+        return self.send_html_message(html_card)
+
+    async def send_zeus_token_alert_async(
+        self,
+        *,
+        api_url: str,
+        reason: str,
+        detected_at_utc: Optional[datetime] = None,
+    ) -> TelegramSendResult:
+        """Non-blocking async wrapper for `send_zeus_token_alert`."""
+        return await asyncio.to_thread(
+            self.send_zeus_token_alert,
+            api_url=api_url,
+            reason=reason,
+            detected_at_utc=detected_at_utc,
         )
 
     # -------------------------------------------------------------------------
