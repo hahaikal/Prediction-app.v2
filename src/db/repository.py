@@ -25,6 +25,8 @@ REQUIRED_TABLES: Tuple[str, ...] = (
     "rule_evaluations",
 )
 
+ZEUS_SNAPSHOTS_TABLE: str = "zeus_odds_snapshots"
+
 ACTIVE_MATCH_STATUSES: Tuple[str, ...] = ("scheduled", "live", "awaiting_ft")
 TERMINAL_MATCH_STATUSES: Tuple[str, ...] = ("finished", "cancelled")
 
@@ -229,6 +231,17 @@ class DatabaseRepository(Protocol):
     ) -> None:
         ...
 
+    def save_zeus_odds_snapshot_rows(self, rows: List[Dict[str, Any]]) -> None:
+        ...
+
+    def list_zeus_odds_snapshots(
+        self,
+        checkpoint_tags: Optional[List[str]] = None,
+        const_ids: Optional[List[int]] = None,
+        page_size: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        ...
+
 
 class InMemoryRepository:
     """In-memory repository implementation for testing and dry-run execution."""
@@ -236,6 +249,7 @@ class InMemoryRepository:
     def __init__(self) -> None:
         self.matches: Dict[int, Dict[str, Any]] = {}
         self.odds_snapshots: List[Dict[str, Any]] = []
+        self.zeus_odds_snapshots: List[Dict[str, Any]] = []
         self.goal_events: List[Dict[str, Any]] = []
         self.rule_evaluations: List[Dict[str, Any]] = []
 
@@ -301,6 +315,9 @@ class InMemoryRepository:
         self.odds_snapshots = [
             r for r in self.odds_snapshots if int(r.get("const_id", -1)) not in id_set
         ]
+        self.zeus_odds_snapshots = [
+            r for r in self.zeus_odds_snapshots if int(r.get("const_id", -1)) not in id_set
+        ]
         self.goal_events = [
             r for r in self.goal_events if int(r.get("const_id", -1)) not in id_set
         ]
@@ -353,6 +370,31 @@ class InMemoryRepository:
             entry.setdefault("id", len(self.odds_snapshots) + 1)
             entry.setdefault("captured_at", datetime.now(timezone.utc).isoformat())
             self.odds_snapshots.append(entry)
+
+    def save_zeus_odds_snapshot_rows(self, rows: List[Dict[str, Any]]) -> None:
+        for row in rows:
+            entry = copy.deepcopy(dict(row))
+            entry.setdefault("id", len(self.zeus_odds_snapshots) + 1)
+            entry.setdefault("captured_at", datetime.now(timezone.utc).isoformat())
+            self.zeus_odds_snapshots.append(entry)
+
+    def list_zeus_odds_snapshots(
+        self,
+        checkpoint_tags: Optional[List[str]] = None,
+        const_ids: Optional[List[int]] = None,
+        page_size: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        _ = page_size
+        tag_set = set(checkpoint_tags) if checkpoint_tags is not None else None
+        id_set = {int(cid) for cid in const_ids} if const_ids is not None else None
+        out: List[Dict[str, Any]] = []
+        for row in self.zeus_odds_snapshots:
+            if tag_set is not None and row.get("checkpoint_tag") not in tag_set:
+                continue
+            if id_set is not None and int(row.get("const_id", -1)) not in id_set:
+                continue
+            out.append(copy.deepcopy(row))
+        return out
 
     def insert_goal_event(self, goal_event: Dict[str, Any]) -> None:
         entry = dict(goal_event)
@@ -444,6 +486,8 @@ class SupabaseRepository:
         self.supabase_key = supabase_key.strip()
         self.timeout = timeout
         self.client: Any = None
+        self._zeus_missing_table_until_mono: float = 0.0
+        self._zeus_missing_warn_last_mono: float = 0.0
 
         try:
             from supabase import create_client  # type: ignore[import-not-found]
@@ -867,16 +911,26 @@ class SupabaseRepository:
         """Alias for `delete_matches_by_const_ids`."""
         return self.delete_matches_by_const_ids(const_ids, chunk_size=chunk_size)
 
-    def list_odds_snapshots(
+    @staticmethod
+    def _is_missing_table_error(exc: Exception, table: str) -> bool:
+        """Return True if PostgREST or Supabase-py reports missing relation / schema cache 404."""
+        msg = str(exc)
+        low = msg.lower()
+        return (
+            "http 404" in low
+            or "pgrst205" in low
+            or "42p01" in low
+            or (table.lower() in low and ("does not exist" in low or "could not find the table" in low))
+        )
+
+    def _list_snapshot_table(
         self,
+        table: str,
         checkpoint_tags: Optional[List[str]] = None,
         const_ids: Optional[List[int]] = None,
         page_size: int = 1000,
     ) -> List[Dict[str, Any]]:
-        """
-        Fetch `odds_snapshots` rows with pagination and optional filtering by
-        `checkpoint_tags` and/or `const_ids` (chunked to keep query URLs compact).
-        """
+        """Shared paginated reader for `odds_snapshots` and `zeus_odds_snapshots`."""
         step = max(1, int(page_size))
         if const_ids is not None and len(const_ids) == 0:
             return []
@@ -896,7 +950,7 @@ class SupabaseRepository:
             if self.client is not None:
                 offset = 0
                 while True:
-                    query = self.client.table("odds_snapshots").select("*").order("id", desc=False)
+                    query = self.client.table(table).select("*").order("id", desc=False)
                     if checkpoint_tags:
                         query = query.in_("checkpoint_tag", list(checkpoint_tags))
                     if chunk is not None:
@@ -916,9 +970,45 @@ class SupabaseRepository:
                 if chunk is not None:
                     params["const_id"] = f"in.({','.join(str(cid) for cid in chunk)})"
                 results.extend(
-                    self._postgrest_paginated_get("odds_snapshots", params, page_size=step)
+                    self._postgrest_paginated_get(table, params, page_size=step)
                 )
         return results
+
+    def list_odds_snapshots(
+        self,
+        checkpoint_tags: Optional[List[str]] = None,
+        const_ids: Optional[List[int]] = None,
+        page_size: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        """
+        Fetch `odds_snapshots` rows with pagination and optional filtering by
+        `checkpoint_tags` and/or `const_ids` (chunked to keep query URLs compact).
+        """
+        return self._list_snapshot_table(
+            "odds_snapshots",
+            checkpoint_tags=checkpoint_tags,
+            const_ids=const_ids,
+            page_size=page_size,
+        )
+
+    def list_zeus_odds_snapshots(
+        self,
+        checkpoint_tags: Optional[List[str]] = None,
+        const_ids: Optional[List[int]] = None,
+        page_size: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        """Fetch `zeus_odds_snapshots` rows safely (returns `[]` if table does not exist yet)."""
+        try:
+            return self._list_snapshot_table(
+                ZEUS_SNAPSHOTS_TABLE,
+                checkpoint_tags=checkpoint_tags,
+                const_ids=const_ids,
+                page_size=page_size,
+            )
+        except Exception as exc:
+            if self._is_missing_table_error(exc, ZEUS_SNAPSHOTS_TABLE):
+                return []
+            raise
 
     def update_match_state(
         self,
@@ -963,6 +1053,47 @@ class SupabaseRepository:
             payload=rows,
             prefer="return=minimal",
         )
+
+    def save_zeus_odds_snapshot_rows(self, rows: List[Dict[str, Any]]) -> None:
+        """
+        Insert Zeus synchronized snapshot rows into `public.zeus_odds_snapshots` using
+        `Prefer: return=minimal`. Gracefully pauses 60s when the table returns HTTP 404
+        (not yet migrated via `src/db/schema_zeus.sql`) without disrupting 1xBet writes.
+        """
+        if not rows:
+            return
+        now_mono = time.monotonic()
+        if now_mono < self._zeus_missing_table_until_mono:
+            return
+
+        try:
+            if self.client is not None:
+                self._exec_minimal_client_op(
+                    self.client.table(ZEUS_SNAPSHOTS_TABLE).insert, rows
+                ).execute()
+                return
+
+            self._postgrest_request(
+                method="POST",
+                table=ZEUS_SNAPSHOTS_TABLE,
+                payload=rows,
+                prefer="return=minimal",
+            )
+        except Exception as exc:
+            if not self._is_missing_table_error(exc, ZEUS_SNAPSHOTS_TABLE):
+                raise
+            self._zeus_missing_table_until_mono = now_mono + 60.0
+            if (
+                self._zeus_missing_warn_last_mono == 0.0
+                or now_mono - self._zeus_missing_warn_last_mono >= 1800.0
+            ):
+                self._zeus_missing_warn_last_mono = now_mono
+                logger.warning(
+                    "Supabase table 'public.%s' does not exist yet (HTTP 404). "
+                    "Skipping Zeus DB writes safely (re-checking every 60s). "
+                    "Run src/db/schema_zeus.sql in Supabase SQL Editor to activate persistence.",
+                    ZEUS_SNAPSHOTS_TABLE,
+                )
 
     def insert_goal_event(self, goal_event: Dict[str, Any]) -> None:
         if self.client is not None:
@@ -1568,6 +1699,26 @@ class CachedDatabaseRepository:
         self.primary.save_odds_snapshot_rows(rows)
         if self.backup_mirror is not None:
             self.backup_mirror.enqueue("save_odds_snapshot_rows", rows)
+
+    def save_zeus_odds_snapshot_rows(self, rows: List[Dict[str, Any]]) -> None:
+        if not rows:
+            return
+        self.primary.save_zeus_odds_snapshot_rows(rows)
+        if self.backup_mirror is not None:
+            self.backup_mirror.enqueue("save_zeus_odds_snapshot_rows", rows)
+
+    def list_zeus_odds_snapshots(
+        self,
+        checkpoint_tags: Optional[List[str]] = None,
+        const_ids: Optional[List[int]] = None,
+        page_size: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        """Delegate Zeus snapshot analytical queries directly to Primary."""
+        return self.primary.list_zeus_odds_snapshots(
+            checkpoint_tags=checkpoint_tags,
+            const_ids=const_ids,
+            page_size=page_size,
+        )
 
     def insert_goal_event(self, goal_event: Dict[str, Any]) -> None:
         self.primary.insert_goal_event(goal_event)
