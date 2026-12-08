@@ -559,6 +559,79 @@ class TestParserAndWorkers(unittest.TestCase):
             self.assertEqual(pdict.get("http"), proxy)
             self.assertEqual(pdict.get("https"), proxy)
 
+    def test_urllib_fetch_gzip_and_deflate_decompression(self) -> None:
+        """Verify `_urllib_fetch` sends `Accept-Encoding: gzip, deflate` and decodes compressed payloads."""
+        import gzip
+        import zlib
+        from io import BytesIO
+        import urllib.error
+
+        cfg = AppConfig(onexbet_domain="https://1xlite-80041.com")
+        sess = OneXBetSessionManager(cfg)
+        self.assertEqual(
+            sess._captured_headers.get("Accept-Encoding"),
+            "gzip, deflate",
+        )
+
+        payload_obj = {"Value": [{"I": 123, "O1": "Home", "O2": "Away"}]}
+        raw_json = json.dumps(payload_obj).encode("utf-8")
+        gz_bytes = gzip.compress(raw_json)
+        df_bytes = zlib.compress(raw_json)
+
+        seen_headers = []
+
+        class _MockResp:
+            def __init__(self, status: int, body: bytes, headers: dict) -> None:
+                self.status = status
+                self._body = body
+                self.headers = headers
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return False
+
+        responses = [
+            _MockResp(200, gz_bytes, {"Content-Encoding": "gzip"}),
+            _MockResp(200, df_bytes, {"Content-Encoding": "deflate"}),
+        ]
+
+        class _FakeOpener:
+            def open(self, req, timeout=20):
+                seen_headers.append({k.lower(): v for k, v in req.header_items()})
+                return responses.pop(0)
+
+        sess._urllib_opener = _FakeOpener()  # type: ignore[assignment]
+
+        st1, body1 = sess._urllib_fetch("https://1xlite-80041.com/test1")
+        self.assertEqual(st1, 200)
+        self.assertEqual(json.loads(body1), payload_obj)
+        self.assertIn("gzip", seen_headers[0].get("accept-encoding", ""))
+
+        st2, body2 = sess._urllib_fetch("https://1xlite-80041.com/test2")
+        self.assertEqual(st2, 200)
+        self.assertEqual(json.loads(body2), payload_obj)
+
+        # Gzip-encoded HTTP error body also decodes cleanly
+        class _ErrOpener:
+            def open(self, req, timeout=20):
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    403,
+                    "Forbidden",
+                    {"Content-Encoding": "gzip"},  # type: ignore[arg-type]
+                    BytesIO(gzip.compress(b"Blocked by CF")),
+                )
+
+        sess._urllib_opener = _ErrOpener()  # type: ignore[assignment]
+        st_err, body_err = sess._urllib_fetch("https://1xlite-80041.com/test3")
+        self.assertEqual(st_err, 403)
+        self.assertEqual(body_err, "Blocked by CF")
+
 
 if __name__ == "__main__":
     unittest.main()

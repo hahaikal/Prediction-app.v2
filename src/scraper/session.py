@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import http.cookiejar
 import json
 import logging
@@ -10,6 +11,7 @@ import random
 import time
 import urllib.error
 import urllib.request
+import zlib
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode
 
@@ -17,6 +19,28 @@ from src.config import AppConfig, redact_proxy_url
 from src.scraper.parser import BLACKLIST_KEYWORDS, unwrap_games_feed
 
 logger = logging.getLogger(__name__)
+
+
+def _decode_http_body(raw_bytes: bytes, content_encoding: Optional[str] = None) -> str:
+    """Decompress `gzip`/`deflate` HTTP bodies gracefully and decode as UTF-8."""
+    if not raw_bytes:
+        return ""
+    enc = (content_encoding or "").strip().lower()
+    decoded_bytes = raw_bytes
+    if "gzip" in enc or raw_bytes[:2] == b"\x1f\x8b":
+        try:
+            decoded_bytes = gzip.decompress(raw_bytes)
+        except (OSError, EOFError):
+            decoded_bytes = raw_bytes
+    elif "deflate" in enc:
+        try:
+            decoded_bytes = zlib.decompress(raw_bytes)
+        except zlib.error:
+            try:
+                decoded_bytes = zlib.decompress(raw_bytes, -zlib.MAX_WBITS)
+            except zlib.error:
+                decoded_bytes = raw_bytes
+    return decoded_bytes.decode("utf-8", errors="replace")
 
 
 class OneXBetSessionManager:
@@ -50,6 +74,7 @@ class OneXBetSessionManager:
         self._captured_headers: Dict[str, str] = {
             "User-Agent": self.DEFAULT_USER_AGENT,
             "Accept": "application/json, text/plain, */*",
+            "Accept-Encoding": "gzip, deflate",
             "Accept-Language": "en-US,en;q=0.9",
             "Referer": f"{self.config.onexbet_domain}/en/line/football",
             "X-Requested-With": "XMLHttpRequest",
@@ -262,10 +287,15 @@ class OneXBetSessionManager:
         req = urllib.request.Request(url, headers=self._captured_headers, method="GET")
         try:
             with self._urllib_opener.open(req, timeout=20) as resp:
-                body = resp.read().decode("utf-8", errors="replace")
+                ce = resp.headers.get("Content-Encoding") if hasattr(resp, "headers") and resp.headers else None
+                body = _decode_http_body(resp.read(), ce)
                 return resp.status, body
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
+            try:
+                ce = exc.headers.get("Content-Encoding") if getattr(exc, "headers", None) else None
+                err_body = _decode_http_body(exc.read(), ce)
+            finally:
+                exc.close()
             return exc.code, err_body
 
     async def start(self) -> None:
