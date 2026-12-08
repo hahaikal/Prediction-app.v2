@@ -1596,3 +1596,162 @@ Disimpan di tabel terpisah (`src/db/schema_zeus.sql` & `src/db/schema.sql`) deng
   - Terdeteksi dari DevTools browser endpoint penjaga sesi: `POST https://sportsbook-auth.llkkbbzz22.com/api/Auth/heartbeat` (`Origin`/`Referer`: `https://sports-sbomaind-play.llkkbbzz22.com/`, `Content-Type: application/json`).
   - Uji langsung menunjukkan request tanpa sesi cookie/authorization header mengembalikan `HTTP 401` (`errorCode=1, "Authentication required"`).
   - Konfigurasi `.env`: `ZEUS_PRICE_STYLE=Indo`, `ZEUS_HEARTBEAT_URL`, `ZEUS_HEARTBEAT_ORIGIN`, `ZEUS_HEARTBEAT_COOKIE`, `ZEUS_HEARTBEAT_AUTH_HEADER`, `ZEUS_HEARTBEAT_INTERVAL_SEC=300`. Loop heartbeat hanya aktif otomatis apabila `ZEUS_HEARTBEAT_COOKIE` atau `ZEUS_HEARTBEAT_AUTH_HEADER` terisi.
+
+
+---
+
+## 15. Kontrak Variabel Evaluasi v5 Clean: Pembagian 2 Rezim Handicap (`<= +0.50` vs `>= +0.75`) & Counterfactual Pergeseran Garis Pre-Match (`data-analyst`)
+
+*(Tahap 1 selesai pada 2026-12-07 WIB melalui `scratch/build_v5_clean_datasets.py` menggunakan keyset pagination deterministik terhadap database bersih terbaru.)*
+
+### 15.1 Audit Populasi Data Bersih Terbaru (Kedua Site: 1xBet & Zeus)
+
+| Entitas Database / Dataset | Total Bersih | Keterangan & Rincian Terverifikasi |
+| :--- | :---: | :--- |
+| **`public.matches` (1xBet)** | **`3.095`** | `finished = 2.967`, `scheduled = 116`, `live = 6`, `awaiting_ft = 6` |
+| **Laga `finished` (`score_source`)** | **`2.967`** | `external_api = 2.838`, `1xbet_fallback = 129`, `null_ft = 0`, `missing_pre4 = 0` |
+| **Kompleteness `finished` (`external_api`)** | **`2.838`** | `full_complete = 2.593`, `prematch_only = 235`, `partial` *(Pre4+partial Live)* `= 10` |
+| **`public.odds_snapshots` (1xBet)** | **`86.092`** | `pre_match = 35.904`, `live = 50.188` pada `3.026` laga unik |
+| **`public.zeus_odds_snapshots` (Zeus)** | **`1.886`** | `pre_match = 670`, `live = 1.216` pada `174` laga unik (`140` *finished*: `108` Pre+Live, `18` Live-only, `14` Pre-only; **`0` `score_synced = False`**) |
+| **`public.goal_events`** | **`4.201`** | Terintegrasi dengan laga Live bersih |
+| **`public.rule_evaluations`** | **`194`** | `194 / 194` berstatus `finished` (`external_api = 189`, `1xbet_fallback = 5`), `0` mismatch *settlement*; terpecah **`<= +0.50` = `83`** vs **`>= +0.75` = `111`** |
+| **Dataset `dataset_prematch_v5_clean.json`** | **`2.838`** | `comparable_3pt = 2.805`, `non_comparable_3pt = 33`, `strict_prematch_allowed = 2.828`; rentang WIB `2026-11-22 05:00` .. `2026-12-07 19:30`; **`1.351` laga *pure new* pasca `v4`** (`overlap v4 = 1.487`, `0` mismatch); `shifted_comp = 865` |
+| **Dataset `dataset_live_v5_clean.json`** | **`2.593`** | `full_complete + external_api`; **`1.211` laga *pure new* pasca `live_v1`** (`overlap live_v1 = 1.382`, `0` mismatch); `0` pelanggaran `prob_home_novig` |
+
+---
+
+### 15.2 Definisi Variabel Observasi #1: Pembagian 2 Rezim Handicap (`<= +0.50` vs `>= +0.75`)
+
+Seluruh model analisis dan aturan sinyal Telegram (*Pre-Match* maupun *Live*) wajib dievaluasi pada tiga irisan *mutually exclusive and collectively exhaustive* (MECE) berdasarkan perspektif tim yang dipilih (`predicted_side` $\in \{\texttt{home}, \texttt{away}\}$):
+
+1. **Garis Handicap dari Perspektif Tim Pilihan ($\text{picked\_line}$):**
+   $$\text{picked\_line} = \begin{cases} \operatorname{round}(+L_{\text{home}},\; 2), & \text{predicted\_side} = \texttt{home} \\ \operatorname{round}(-L_{\text{home}},\; 2), & \text{predicted\_side} = \texttt{away} \end{cases}$$
+   di mana $L_{\text{home}}$ adalah `ref_handicap_line` (*Pre-Match*) atau `main_line.handicap_line` pada checkpoint pemicu (*Live*).
+
+2. **Partisi 2 Rezim Utama ($\epsilon = 10^{-9}$):**
+   - **Rezim A (`<= +0.50`):** $\text{picked\_line} \le +0{,}50 + \epsilon$
+     *(Mencakup seluruh posisi memberi voor $< 0{,}00$, DNB $0{,}00$, hingga menerima voor kecil $+0{,}25$ dan $+0{,}50$).*
+   - **Rezim B (`>= +0.75`):** $\text{picked\_line} \ge +0{,}75 - \epsilon$
+     *(Mencakup seluruh posisi menerima voor $+0{,}75$, $+1{,}00$, $+1{,}25$, dst.; untuk diagnostik mendalam juga diurai sub-bucket `+0.75` vs `>= +1.00`).*
+
+3. **Variabel Diagnostik Mekanisme Pasar & Waktu (Untuk Tahap 2):**
+   - **Peluruhan Waktu Live ($\tau_t$):** Pada skor tertinggal $0\text{-}1$ atau $1\text{-}2$, nilai handicap *full-match* dari perspektif tim tertinggal menjadi $\text{picked\_line}_{\text{full}} = \text{picked\_line}_{\text{rem}} + (S_{\text{opp}} - S_{\text{picked}})$. Karena sisa waktu efektif berkurang dengan rasio $\tau_t = \max(0{,}05, (90 - \min(m_t, 85)) / 90)$, posisi yang tersisa mengecil namun garis *balanced* sering turun ke $\ge +1{,}00$ diikuti pemampatan *odds* pada garis sebelumnya (*early time decay & market repricing*).
+   - Tahap 2 wajib mengukur `EffWR%`, `ROI%`, `Avg Odds`, `Median/Mean Δodds` (termasuk `PRE_10M -> LIVE_M10/M20` dan `GOAL_1_INSTANT -> +10m/+15m`), serta kurva perbandingan `<= +0.50` vs `+0.75` vs `>= +1.00`.
+
+---
+
+### 15.3 Definisi Variabel Observasi #2: Counterfactual Pergeseran Garis Pre-Match (`L_ref` vs `pre_10m_main_line`)
+
+Untuk seluruh sinyal Pre-Match terkomparasi di mana garis *balanced* utama pada `PRE_10M` bergeser meninggalkan garis referensi $L_{\text{ref}}$:
+$$\mathcal{S}_{\text{shift}} = \Big\{ \text{bet} \;\Big|\; |L_{\text{10m,main,home}} - L_{\text{ref,home}}| > \epsilon \;\land\; \text{baris } L_{\text{10m,main,home}} \text{ tersedia lengkap di } \texttt{pre\_10m\_window} \Big\}$$
+
+1. **Dua Jalur Eksekusi Berpasangan (*Paired Zero-Leakage Counterfactual*, seluruh informasi sudah tersedia pada `PRE_10M`):**
+   - **Eksekusi `BEFORE_SHIFT (L_ref)`:** pasang `predicted_side` di `L_ref` dengan odds `PRE_10M` pada baris `L_ref`.
+   - **Eksekusi `AFTER_SHIFT (L_10m_main)`:** pasang `predicted_side` di `pre_10m_main_line` dengan odds `PRE_10M` pada baris *balanced* `pre_10m_main_line`.
+2. **Deklarasi Arah Pergeseran terhadap Tim Pilihan ($\Delta L_{\text{picked}}$):**
+   $$\Delta L_{\text{picked}} = \text{picked\_line}_{\text{10m,main}} - \text{picked\_line}_{\text{ref}}$$
+   - **`toward_picked` ($\Delta L_{\text{picked}} < -\epsilon$):** Pasar bergerak mendukung tim pilihan sehingga `L_10m_main` **lebih berat/ketat** untuk dimenangkan (contoh: memberi `-0.75` bergeser menjadi `-1.00`, atau `+0.75` bergeser menjadi `+0.50`).
+   - **`against_picked` ($\Delta L_{\text{picked}} > +\epsilon$):** Pasar bergerak menjauhi tim pilihan sehingga `L_10m_main` **lebih ringan/menguntungkan** secara handicap (contoh: `-0.75` menjadi `-0.50`, atau `+0.50` menjadi `+0.75`).
+3. **Metrik Uji Tahap 2:** Selisih berpasangan $\Delta \text{ROI} = \text{ROI}_{\text{10m,main}} - \text{ROI}_{\text{ref}}$, $\Delta \text{EffWR}$, perubahan `Avg Odds`, matriks migrasi `Win/Half-Win/Push/Half-Lose/Lose`, serta dampak ketika pergeseran garis sekaligus melintasi ambang `+0.50 <-> +0.75`.
+
+---
+
+### 15.4 Mandat Eksekusi Tahap 2 (`quant-modeler`)
+
+Tahap 2 wajib menjalankan skrip simulasi Python di terminal (nol perhitungan manual) terhadap `dataset_prematch_v5_clean.json`, `dataset_live_v5_clean.json`, dan `rule_evaluations_v5_reconciled.json` untuk menghasilkan `pipeline_state/quant_v5_regime_and_shift_results.json` serta ringkasan resmi pada `pipeline_state/02_model_matematika.md` §15:
+1. Hitung pembuktian kuantitatif **Observasi #1** (`<= +0.50` vs `>= +0.75`, sub-split `+0.75` vs `>= +1.00`, + mekanisme peluruhan waktu & odds) dan **Observasi #2** (`L_ref` vs `L_10m_main` pada semua sinyal *shifted*, per arah, per rezim, dan per aturan Telegram).
+2. Hitung ulang **seluruh model eksisting** pada irisan `ALL`, `<= +0.50`, dan `>= +0.75`:
+   - *Pre-Match:* Master v3 (`25`), v2 (`33`), Legacy (`10`), serta 4 aturan Telegram (`V3_OVR_E5` + sub-tier `SUPER_GT020`, `V3_WK_E1`, `V3_WK_E2`, `SNIPER_TB02_TB01`, `CONFLUENCE`) pada `Full Clean v5`, `Pure New Post-v4 OOS`, dan komparasi terhadap benchmark lama.
+   - *Live:* Seluruh `22` strategi Master Live v1 (`LIVE_S01..S10`, `E01..E05`, `M01..M07`), `ANTI_L1..L4`, varian Telegram Live (`LIVE_S06` induk & `M07`, `LIVE_M03`, `LIVE_M02`, portofolio Opsi B & D) pada `Full Clean v5` & `Pure New Post-Live-v1 OOS`, ditambah rekonsiliasi realita DB `rule_evaluations` (`N=194`).
+3. Susun **3 Papan Peringkat Top-5** (*terpisah untuk Pre-Match & Live*, *deduplicated*, menampilkan metrik `ALL`, `<= +0.50`, `>= +0.75` dan status QA/OOS):
+   - Top 5 **EffWR Tertinggi** *(syarat minimal keandalan sampel `n_decided >= 15` pada segmen yang di-ranking, plus catatan bila pemenang terbaik muncul spesifik di rezim `<= +0.50`)*.
+   - Top 5 **Potensi Terbaik ke Depannya** *(skor komposit eksplisit mempertimbangkan stabilitas OOS, ROI, LCB 95% Wilson, kecukupan sampel, dan penalti overfitting/desync)*.
+   - Top 5 **Sampel Terbanyak** *(berdasarkan `n_decided` terbesar dengan ringkasan performa di kedua rezim)*.
+
+
+---
+
+## 16. Kontrak Data & Variabel Evaluasi Zeus Standalone + Model Cross-Bookmaker Zeus vs 1xBet (Pre-Match & Live) (`data-analyst`)
+
+*(Tahap 1 selesai pada 2026-12-07 22:54 WIB melalui `scratch/build_zeus_and_crossbook_datasets.py` menggunakan keyset pagination deterministik terhadap `zeus_odds_snapshots` terbaru beserta padanan `matches`, `odds_snapshots`, dan `goal_events`.)*
+
+### 16.1 Audit Populasi Data Zeus Terbaru & Dataset v1
+
+| Artefak / Entitas | Jumlah Terverifikasi | Catatan & Cakupan |
+| :--- | :---: | :--- |
+| **`public.zeus_odds_snapshots` (DB)** | **`1.937` baris / `175` laga** | `finished = 144` (`external_api = 137`, `1xbet_fallback = 7`), `scheduled = 22`, `live = 4`, `awaiting_ft = 5`; `3` baris `score_synced = False` pada laga non-eligible tersaring bersih (**`0`** pada `137` laga eligible) |
+| **`dataset_zeus_standalone_v1.json`** | **`137` laga eligible (`external_api`)** | - **Pre-Match strict 3-pt (`5H->1H->10M`):** `8` laga *(terbatas karena collector Zeus baru berjalan ~30 jam sejak `2026-12-06 16:30 WIB`)*<br>- **Pre-Match late (`1H->10M`):** **`66`** laga (`64` comparable di Zeus, `66` di 1xBet)<br>- **Pre-Match (`30M->10M`):** **`78`** laga<br>- **Live (`live_zeus_matches` & `live_ox_same`):** **`126`** laga tepat identik (`78` memiliki native Zeus `PRE_10M`) |
+| **`dataset_crossbook_v1.json`** | **`137` laga eligible** | - **Pasangan Pre-Match:** **`278`** pasangan `(const_id, checkpoint)` pada **`120`** laga unik<br>- **Pasangan Live:** **`492`** pasangan pada **`126`** laga unik<br>- **Segmen Dinamis Same-Line:** **`161`** segmen Pre-Match (`pm_1h_to_30m=60`, `pm_30m_to_10m=77`, `pm_1h_to_10m=64`, `pm_5h_to_10m=9`, `pm_5h_to_1h=11`) & **`321`** segmen Live<br>- **Rantai 3-Titik Lead-Lag (`t0 < t1 < t2`):** **`105`** rantai (`58` `PRE_1H->30M->10M`, `20` `LIVE_M1->M10->M20`, `18` `M10->M20->M50`, `9` `G1->+10->+15`), `0` kebocoran urutan waktu & `0` pelanggaran `prob_home_novig in (0, 1)` |
+
+---
+
+### 16.2 Kontrak Variabel Model Cross-Bookmaker (Dipisah Pre-Match vs Live + 2 Rezim Handicap)
+
+Seluruh sinyal Zeus Standalone maupun Cross-Bookmaker dianalisis pada **2 jendela fase terpisah (`pre_match` vs `live`)**, **2 tempat eksekusi (`exec_1xbet` vs `exec_zeus`)**, dan **2 rezim handicap MECE (`<= +0.50` vs `>= +0.75`)** (`picked_line = +L` untuk Home, `-L` untuk Away):
+
+1. **Divergensi Statis per Checkpoint (`pairs_prematch` / `pairs_live`):**
+   - **`voor_diff_main`** $= L_{\text{zeus,main}} - L_{\text{1x,main}}$ ($\ne 0 \implies$ bandar berbeda seperempat bola atau lebih).
+     - `FOLLOW_ZEUS` pada `voor_diff < 0` $\implies$ bet **Home**; pada `voor_diff > 0` $\implies$ bet **Away**. (`FADE_ZEUS` = sisi berlawanan).
+   - **`prob_home_novig_diff`** $= P_{H,\text{novig}}^{\text{zeus}} - P_{H,\text{novig}}^{\text{1x}}$ pada garis **same-line** ($h$ sama persis di kedua bandar).
+     - Diuji pada ambang $|\Delta P_{\text{novig}}| \ge 1{,}0\text{pp},\; 1{,}5\text{pp},\; 2{,}0\text{pp},\; 2{,}5\text{pp}$ baik **Follow Zeus** maupun **Fade Zeus**.
+   - **Price Shopping / Cross-Book Arbitrage Margin:** $\text{margin}_{\text{best}} = (\frac{1}{\max(O_{H,Z}, O_{H,1X})} + \frac{1}{\max(O_{A,Z}, O_{A,1X})} - 1) \times 100$.
+
+2. **Divergensi Pergerakan Dinamis Same-Line (`segments_prematch` / `segments_live`, $t_0 \to t_1$):**
+   - $\Delta P_{\text{zeus}} = (P_{H,\text{zeus},t_1} - P_{H,\text{zeus},t_0}) \times 100$, $\Delta P_{\text{1x}} = (P_{H,\text{1x},t_1} - P_{H,\text{1x},t_0}) \times 100$, dan **Gap Kecepatan** $\Delta P_{\text{diff}} = \Delta P_{\text{zeus}} - \Delta P_{\text{1x}}$.
+   - Taksonomi 4 pola pergerakan lintas-bandar:
+     1. **`ZEUS_LEADS_1X_LAGS`** ($|\Delta P_{\text{zeus}}| > |\Delta P_{\text{1x}}|$ dan $|\Delta P_{\text{diff}}| \ge \theta$, mis. $1{,}0\text{pp}$ / $1{,}5\text{pp}$ — diuji `Follow Zeus` [1xBet telat merespon] vs `Fade Zeus` [Zeus over-react]).
+     2. **`OPPOSITE_MOVE`** ($\Delta P_{\text{zeus}} \cdot \Delta P_{\text{1x}} < 0$ dengan min move $\ge 0{,}5\text{pp}$ — kedua bandar bergerak berlawanan arah).
+     3. **`CONSENSUS_STEAM`** ($\Delta P_{\text{zeus}}$ dan $\Delta P_{\text{1x}}$ searah $\ge 1{,}0\text{pp}$).
+     4. **`ZEUS_LINE_SHIFT_FIRST`** ($|\Delta L_{\text{zeus}}| > 0$ sementara $|\Delta L_{\text{1x}}| = 0$).
+
+3. **Metrik Lead-Lag, Volatilitas, & Ketajaman Harga (Tahap 2):**
+   - **Rasio Volatilitas:** $\frac{\text{mean}(|\Delta P_{\text{zeus}}|)}{\text{mean}(|\Delta P_{\text{1x}}|)}$ & $\frac{\text{std}(\Delta P_{\text{zeus}})}{\text{std}(\Delta P_{\text{1x}})}$.
+   - **Uji Lead-Lag 3-Titik ($t_0 \to t_1 \to t_2$):** $\text{Corr}(\Delta P_{\text{zeus},1}, \Delta P_{\text{1x},2})$ vs $\text{Corr}(\Delta P_{\text{1x},1}, \Delta P_{\text{zeus},2})$, laju *catch-up* 1xBet ke arah Zeus, dan laju *mean-reversion* (*overreaction*) Zeus pada langkah ke-2 saat $|\Delta P_{\text{zeus},1}| \ge 1{,}5\text{pp}$.
+   - **Sharpness Brier Score:** $B_{\text{Zeus}}$ vs $B_{\text{1xBet}}$ secara berpasangan (termasuk saat `voor_diff != 0` dan saat $|\Delta P_{\text{novig}}| \ge 1{,}5\text{pp}$).
+   - **Guardrail Wajib Sampel Awal:** Seluruh pola baru pada populasi `137` laga berlabel **`CROSS_BOOK_LOW_SAMPLE_EXPLORATORY`** ($N < 500$ laga / $n_{\text{dec}} < 30$ diberi peringatan eksplisit).
+
+---
+
+### 16.3 Mandat Tahap 2 (`quant-modeler`)
+Jalankan simulasi terminal di `scratch/sim_zeus_and_crossbook_v1.py` untuk menguji hipotesis pengguna secara objektif, menghasilkan `pipeline_state/quant_zeus_crossbook_v1_results.json`, dan merangkum hasilnya ke `pipeline_state/02_model_matematika.md` §15.
+
+
+---
+
+## 17. Kontrak Data & Variabel Pola Perbedaan Odds Berpatokan 1xBet (Zeus - 1xBet, Poin/Tick) (`data-analyst`)
+
+*(Tahap 1 selesai pada 2026-12-07 23:47 WIB melalui `scratch/build_odds_diff_pattern_dataset.py` terhadap `public.zeus_odds_snapshots` terbaru beserta padanan `matches` dan `odds_snapshots`.)*
+
+### 17.1 Audit Populasi Terbaru & Dataset (`dataset_crossbook_odds_diff_v1.json`)
+
+| Artefak / Entitas | Jumlah Terverifikasi | Catatan & Integritas |
+| :--- | :---: | :--- |
+| **`public.zeus_odds_snapshots` (DB)** | **`2.006` baris / `182` laga** | `finished = 149` (`external_api = 141`, `1xbet_fallback = 8`), `scheduled = 27`, `awaiting_ft = 5`, `live = 1`; `unsynced_rows_eligible = 0` (`3` pada laga non-eligible tersaring) |
+| **Pre-Match Patokan `1xBet Main`** | **`262` baris / `113` laga unik** | `PRE_5H = 14`, `PRE_1H = 68`, `PRE_30M = 94`, `PRE_10M = 86` *(robustness seluruh same-line Pre-Match: **`540` baris / `124` laga**)* |
+| **Live Patokan `1xBet Main`** | **`505` baris / `129` laga unik** | Mencakup `LIVE_M1` (`50`), `LIVE_M10` (`85`), `LIVE_M20` (`56`), `LIVE_HT` (`34`), `LIVE_M50` (`90`), & checkpoint gol *(seluruh same-line Live: **`1.133` baris**)* |
+| **Total Gabungan (`Pre-Match + Live`)** | **`767` baris `1x_main` (`141` laga)** | Seluruh baris lolos `odds > 1.0`, `0 < prob_novig < 1`, dan `score_synced == True` (`skipped_unsynced_pairs = 0`) |
+
+### 17.2 Definisi Matematis Variabel Poin Selisih Odds (`1xBet` sebagai Patokan `0`)
+
+Misalkan pada handicap $L$ yang persis sama (*prioritas utama garis balanced 1xBet `is_1x_main == True`*):
+1. **Selisih Poin/Tick (`1 poin = 0.01`):**
+   $$\Delta O_H = \text{round}\big((O_{H,\text{Zeus}} - O_{H,\text{1xBet}}) \times 100,\; 2\big), \qquad \Delta O_A = \text{round}\big((O_{A,\text{Zeus}} - O_{A,\text{1xBet}}) \times 100,\; 2\big)$$
+   $$\text{Spread } S_{HA} = \Delta O_H - \Delta O_A, \qquad |S_{HA}| = |\Delta O_H - \Delta O_A|, \qquad \Sigma_{\text{margin}} = \Delta O_H + \Delta O_A$$
+   - *Contoh User 1:* 1xBet `1.87 / 1.80` vs Zeus `1.80 / 1.82` $\implies \Delta O_H = \mathbf{-7{,}0},\; \Delta O_A = \mathbf{+2{,}0},\; S_{HA} = \mathbf{-9{,}0}$ (*sisi selisih lebih rendah*: **Home**).
+   - *Contoh User 2:* $\Delta O_H = \mathbf{+5{,}0},\; \Delta O_A = \mathbf{+3{,}0} \implies S_{HA} = \mathbf{+2{,}0}$ (*sisi selisih lebih tinggi*: **Home**, *sisi lebih rendah*: **Away**).
+
+2. **Partisi MECE 6 Kuadran (`e = 1e-6`, `tol = 2.0`):**
+   - `Q1_NEG_POS`: $\Delta O_H < 0 \land \Delta O_A > 0$ *(pola contoh 1)*
+   - `Q2_POS_NEG`: $\Delta O_H > 0 \land \Delta O_A < 0$ *(simetris lawan `Q1`)*
+   - `Q4_BOTH_NEG`: $\Delta O_H \le 0 \land \Delta O_A \le 0$ *(tidak keduanya nol; Zeus memberi odds lebih pelit di kedua sisi)*
+   - `Q3A_BOTH_POS_H_LT_A`: sisa ($\Delta O_H \ge 0, \Delta O_A \ge 0$) dengan $S_{HA} \le -2{,}0$ *(keduanya plus, Home jauh lebih kecil dari Away)*
+   - `Q3B_BOTH_POS_H_GT_A`: sisa dengan $S_{HA} \ge +2{,}0$ *(pola contoh 2: `+5` vs `+3`, Home lebih besar dari Away)*
+   - `Q3C_BOTH_POS_NEAR_EQ`: sisa dengan $|S_{HA}| < 2{,}0$ *(keduanya plus namun nyaris imbang)*
+
+3. **Partisi MECE Rentang Spread (`S_HA`) & Grid 2D ($\Delta O_H \times \Delta O_A$):**
+   - **7 Rentang `S_HA`:** `le_m10` ($\le -10$), `m10_to_m5` ($(-10,-5]$), `m5_to_m2` ($(-5,-2]$), `near_zero` ($(-2,+2)$), `p2_to_p5` ($[+2,+5)$), `p5_to_p10` ($[+5,+10)$), `ge_p10` ($\ge +10$).
+   - **4 Besaran `|S_HA|`:** `abs_0_to_2` ($<2$), `abs_2_to_5` ($[2,5)$), `abs_5_to_10` ($[5,10)$), `abs_ge_10` ($\ge 10$) — menguji `lower_diff_side` vs `higher_diff_side`, dipecah juga per `Q3_BOTH_POS` vs `OPPOSITE_SIGN (Q1+Q2)` serta rezim handicap `<= +0.50` vs `>= +0.75`.
+   - **Grid 2D `6x6`:** `lt_m5` ($<-5$), `m5_to_0` ($[-5,0)$), `p0_to_p5` ($[0,+5)$), `p5_to_p10` ($[+5,+10)$), `p10_to_p15` ($[+10,+15)$), `ge_p15` ($\ge +15$) pada masing-masing sumbu $\Delta O_H$ dan $\Delta O_A$.
+
+### 17.3 Mandat Tahap 2 (`quant-modeler`)
+Jalankan simulasi Python di terminal (`scratch/sim_odds_diff_patterns_v1.py`) untuk mengevaluasi Pre-Match (*deduped* & *pooled* + per checkpoint), Live, dan Gabungan Keseluruhan Laga di kedua tempat eksekusi (`exec_1xbet` dan `exec_zeus`), menentukan rentang selisih odds dengan edge tertinggi beserta syarat keandalan sampel (`n_dec >= 15` vs `< 15`), dan menulis hasilnya ke `pipeline_state/02_model_matematika.md` §16.

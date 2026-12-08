@@ -1245,3 +1245,102 @@ Pengujian lanjutan dijalankan via `qa_zeus_indo.py` sebelum penerapan ke `src/`:
 2. **Konservasi Probabilitas:** Pasangan normal (`-1.12 / -1.03`), *high-kei* (`-2.50 / +2.10`), *even money* (`-1.00 / +1.00`), hingga ekstrem (`-50.0 / +40.0`) memenuhi `prob_home_novig + prob_away_novig == 1.0000` (`±1e-4`).
 3. **Presisi Monotonik Kei `0.01`:** `-1.33 -> 1.7519` dan `-1.34 -> 1.7463` tetap terbedakan (`1.7519 > 1.7463`), mengatasi kehilangan presisi pada `Euro` 2 desimal.
 4. **Guard Heartbeat Tanpa Kredensial:** Loop `/api/Auth/heartbeat` otomatis nonaktif saat `ZEUS_HEARTBEAT_COOKIE` dan `ZEUS_HEARTBEAT_AUTH_HEADER` kosong sehingga mencegah alert palsu `HTTP 401`, serta seluruh kredensial heartbeat ikut ter-redaksi di log.
+
+
+---
+
+## 14. Validasi QA Evaluasi v5 Clean: 2 Rezim Handicap (`<= +0.50` vs `>= +0.75`) & Counterfactual Pergeseran Garis (`backtester-qa`)
+
+**STATUS: LOLOS**
+
+Audit independen *offline* dijalankan langsung melalui `scratch/qa_v5_regime_and_shift.py` terhadap `pipeline_state/quant_v5_regime_and_shift_results.json`, `pipeline_state/dataset_prematch_v5_clean.json` (`N=2.838`), `pipeline_state/dataset_live_v5_clean.json` (`N=2.593`), dan `scratch/rule_evaluations_v5_reconciled.json` (`N=194`).
+
+### 14.1 Ringkasan Hasil Uji Audit QA (`5 / 5` Lulus)
+
+| Suite Uji QA | Ruang Lingkup Verifikasi | Hasil Terukur | Status |
+| :--- | :--- | :--- | :---: |
+| **1. Invarian Penjumlahan MECE & Kalibrasi** | `68` strategi Pre-Match (x2 split), `7` bucket Telegram Pre-Match (x2), `22` strategi Live (x4), `4` Anti-Signal (x2), Live Portfolio & DB `194`, Observasi #1 | **`277 / 277`** blok lulus eksak: $N_{\text{ALL}} = N_{\le +0{,}50} + N_{\ge +0{,}75}$, $N_{\ge +0{,}75} = N_{+0{,}75} + N_{\ge +1{,}00}$, $\Delta\text{Profit} \le 0{,}002\text{u}$, $0 \le \text{LCB}_{95} \le \text{EffWR} \le \text{UCB}_{95} \le 100$, Brier terhingga `[0.0, 0.55]` | **LOLOS** |
+| **2. Presisi Perspektif Home/Away & Batas IEEE-754** | `+0.50`, `+0.50 + 1e-12`, `+0.75 - 1e-12`, `+0.75`, `+1.00`, `0.00`, `-1.00`, serta pembalikan Away (`+0.75 -> -0.75`, `-0.50 -> +0.50`, `-0.75 -> +0.75`, `-1.00 -> +1.00`) | **`11 / 11`** tepat ke rezim target | **LOLOS** |
+| **3. Zero-Leakage Re-Settlement & Slippage Observasi #2** | Re-settlement independen `Before (L_ref)` vs `After (pre_10m_main_line)` langsung dari `pre_10m_window` + stress test slippage `-0.03` & `-0.05` pada seluruh rule Telegram Pre-Match | **`0`** deviasi vs `quant_v5_regime_and_shift_results.json`: `V3_OVR_E5` (`N=65`: ROI `0/-0.03/-0.05` Bef `-6.23/-7.78/-8.81%` vs Aft `-5.73/-7.07/-7.96%`), `V3_WK_E1` (`N=37`: Bef `+12.79/+10.93/+9.69%` vs Aft `+17.75/+16.04/+14.91%`), `V3_WK_E2` (`N=39`: Bef `+13.92/+12.19/+11.04%` vs Aft `+8.28/+6.89/+5.97%`), `SNIPER_TB02_TB01` (`N=39`: Bef `+13.07/+11.23/+10.00%` vs Aft `+20.36/+18.63/+17.47%`) | **LOLOS** |
+| **4. Integritas Deduplikasi Leaderboard & Paritas DB `194`** | Unik `id` seluruh tabel Top-5 Pre-Match & Live, batas minimum reliabilitas `n_decided >= 15`, `prob_home_novig in (0, 1)` di seluruh snapshot Live, paritas `rule_evaluations` | `0` duplikasi ID, `0` pelanggaran `n_dec >= 15`, `0` pelanggaran `prob_home_novig`, `194 / 194` `finished` & `0` mismatch *settlement* Formula A | **LOLOS** |
+| **5. Pengingat Kejujuran Risiko *Overfit*** | Status QA pada pemimpin ranking (`V3_OVR_E6`, `LIVE_M04`, `LIVE_M05`, `LIVE_E02`, `SNIPER_TB02_TB01`) | `LIVE_E02` terbukti kokoh di Pure New OOS (`66.18%`, `L2O +26.54%`); `V3_WK_E1` & `LIVE_M02` bertahan `>60%` di OOS; `SNIPER` (`37.5%`), `LIVE_S06` (`47.3%`), & `V3_OVR_E5` (`44.29%`) turun di OOS — **belum boleh** mengubah rule Telegram tanpa keputusan eksplisit user | **LOLOS** |
+
+### 14.2 Mandat Implementasi Tahap 4 (`python-programmer`)
+1. Tambahkan helper *offline/analisis* yang modular, bertipe, dan aman terhadap pembagian nol ke `src/analysis/prematch_drop.py`, `src/analysis/live_analysis.py`, serta ekspor di `src/analysis/__init__.py` tanpa mengubah logika aturan Telegram produksi di `src/rules/prematch_alert_rules.py` maupun `src/rules/live_alert_rules.py`.
+2. Tambahkan suite unit test `100%` *offline* di `tests/test_regime_and_shift_analysis.py` dan pastikan seluruh test suite eksisting (`114`) + test baru lulus penuh (`0` error/fail).
+
+
+---
+
+## 15. Validasi QA Evaluasi Zeus Standalone & Model Cross-Bookmaker Zeus vs 1xBet (`backtester-qa`)
+
+*(Disusun berdasarkan eksekusi independen `scratch/qa_zeus_crossbook_v1.py` terhadap `pipeline_state/dataset_zeus_standalone_v1.json`, `pipeline_state/dataset_crossbook_v1.json`, dan `pipeline_state/quant_zeus_crossbook_v1_results.json`.)*
+
+### 15.1 Ringkasan Audit Independen
+
+1. **Integritas Data, Batas Probabilitas, & Kasus Ekstrem (`QA 1`):**
+   - `unsynced_rows_eligible = 0` (`standalone`), `unsynced_excluded = 0` (`crossbook`).
+   - Seluruh **`770`** pasang checkpoint (`278` Pre-Match + `492` Live) dan **`1.605`** baris *same-line* lolos uji batas `0 < prob_home_novig < 1`, `odds > 1.0`, dan konsistensi overround (`pair_violations = 0`, `margin_mismatches = 0`).
+   - Seluruh **`105`** rantai 3-langkah (`chains_3step`) memiliki urutan waktu ketat `t0 < t1 < t2` (`chain_inversions = 0`).
+   - Uji batas rezim (`+0.50 -> le_plus_050`, `+0.75 -> ge_plus_075`, inversi Home/Away) dan konservasi jumlah-nol AH pada skor ekstrem `(0,0)`, `(1,0)`, `(0,5)`, `(5,0)`, `(4,3)` lolos 100%.
+
+2. **Konservasi MECE & Guardrail Sampel Kecil (`QA 2`):**
+   - Audit rekursif seluruh **`390` blok rezim** pada `quant_zeus_crossbook_v1_results.json` membuktikan **`0` pelanggaran**: `ALL == <= +0.50 + >= +0.75`, `>= +0.75 == +0.75 + >= +1.00`, konservasi `profit_units` (`±1e-3`), nol `NaN`/`Inf`, dan `low_sample_warning == (n_decided < 30)` terpenuhi 100%.
+
+3. **Paritas Re-Settlement Independen Model Cross-Bookmaker (`QA 3`, Kedua Bandar & Deduplikasi `const_id` Unik):**
+
+| Fase | Nama Model | `Dedup 1xBet` (`N`/`dec`) | **EffWR % \| ROI %** | **Wilson 95% CI** | Status Paritas & Guardrail |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| Pre-Match | `CB_LINE_FADE_ZEUS` | `27` / `25` | `56.00%` \| `+11.27%` | `[37.07%, 73.33%]` | **PARITAS 0 MISMATCH** (`CROSS_BOOK_LOW_SAMPLE_EXPLORATORY`) |
+| Pre-Match | `CB_PROB_FOLLOW_ZEUS_SAMELINE_GE15PP` | `51` / `49` | `57.14%` \| `+8.90%` | `[43.27%, 69.98%]` | **PARITAS 0 MISMATCH** (`LCB95 < 50%`) |
+| Pre-Match | `CB_MOVE_ZEUS_LEADS_FOLLOW_GE10PP` | `31` / `31` | `51.61%` \| `+2.94%` | `[34.84%, 68.03%]` | **PARITAS 0 MISMATCH** (`LCB95 < 50%`) |
+| Pre-Match | `CB_MOVE_ZEUS_LEADS_FOLLOW_GE20PP` | `16` / `16` | `56.25%` \| `+19.55%` | `[33.18%, 76.90%]` | **PARITAS 0 MISMATCH** (`n_dec < 30`) |
+| Live | `CB_PROB_FADE_ZEUS_GE10PP` | `117` / `103` | `54.85%` \| `+8.19%` | `[45.24%, 64.12%]` | **PARITAS 0 MISMATCH** (`LCB95 < 50%`) |
+| Live | `CB_MOVE_ZEUS_LEADS_FOLLOW_GE10PP` | `55` / `52` | `50.96%` \| `+9.59%` | `[37.78%, 64.01%]` | **PARITAS 0 MISMATCH** (`LCB95 < 50%`) |
+| Live | `CB_MOVE_ZEUS_LEADS_FOLLOW_GE20PP` | `32` / `30` | `53.33%` \| `+10.60%` | `[36.14%, 69.77%]` | **PARITAS 0 MISMATCH** (`LCB95 < 50%`) |
+| Live | `CB_LINE_SHIFT_ZEUS_FIRST_FOLLOW` | `18` / `16` | `53.12%` \| `+3.54%` | `[30.55%, 74.49%]` | **PARITAS 0 MISMATCH** (`n_dec < 30`) |
+
+4. **Paritas Diagnostik Independen (`QA 4`):**
+   - *Brier Sharpness:* Pre-Match `n=261` (`Z=0.24850` vs `1X=0.24792`), Live `n=445` (`Z=0.25026` vs `1X=0.24989`); *Vol Ratio:* Pre-Match `1.133`, Live `1.063`; *Lead-Lag Corr:* Pre-Match (`n=58`) `Z1->1X2 = +0.2767` vs `1X1->Z2 = +0.0760`, Live (`n=45`) `+0.0550` vs `+0.0447`. Seluruh angka cocok 100%.
+
+### 15.2 Catatan Kepatuhan Statistik & Mandat Tahap 4 (`python-programmer`)
+
+- **`STATUS: LOLOS`** (seluruh logika matematika, settlement, MECE, & diagnostik bebas cacat komputasi dan kebocoran data).
+- **Kewajiban Guardrail:** Seluruh sinyal baru Zeus vs 1xBet **wajib diberi label `CROSS_BOOK_LOW_SAMPLE_EXPLORATORY`** sampai milestone `>= 500` laga *finished* (`1 bulan`) dan `LCB95 > 50%`. Belum satupun sinyal boleh diaktifkan ke rule Telegram produksi (`src/rules/` tetap tidak tersentuh).
+- **Tugas Tahap 4 (`python-programmer`):** Implementasikan modul bersih `src/analysis/cross_bookmaker.py` beserta ekspor lazy di `src/analysis/__init__.py` dan suite uji *offline* `tests/test_cross_bookmaker_analysis.py` tanpa mengubah logika aturan Telegram produksi.
+
+
+---
+
+## 16. Validasi QA Pola Perbedaan Odds Berpatokan 1xBet (`backtester-qa`)
+
+*(Disusun berdasarkan eksekusi independen `scratch/qa_odds_diff_patterns_v1.py` terhadap `pipeline_state/dataset_crossbook_odds_diff_v1.json` dan `pipeline_state/quant_odds_diff_patterns_v1_results.json`.)*
+
+### 16.1 Ringkasan Audit Independen
+
+1. **Integritas Data & Aritmetika Contoh Pengguna (`QA 1`):**
+   - `rows_checked = 2.440` (`262 + 540 + 505 + 1.133`), `integrity_violations = 0`, `unsynced_rows_eligible = 0`.
+   - Verifikasi contoh: `(1.80 - 1.87)*100 = -7.0` & `(1.82 - 1.80)*100 = +2.0` -> `spread = -9.0`, `Q1_NEG_POS`; serta `+5 vs +3` -> `spread = +2.0`, `Q3B_BOTH_POS_H_GT_A` — cocok 100%.
+
+2. **Konservasi MECE & Konservasi Jumlah-Nol + Half-Win/Lose AH (`QA 2`):**
+   - **`3.120` blok rezim MECE** (`all == <= +0.50 + >= +0.75`, `>= +0.75 == +0.75 + >= +1.00`, konservasi `profit_units` `±1e-3`, `low_sample_warning == (n_decided < 30)`, nol `NaN`/`Inf`) lulus 100%.
+   - **`600` pasangan Home/Away** memenuhi identitas konservasi eksak AH: `eff_wins_H + eff_wins_A + 0.5*(hw + hl) == n_decided`.
+   - Total baris dan `n_decided` di seluruh `6` kuadran, `7` rentang spread, dan `36` sel grid 2D (`6x6`) identik 100% dengan `overall`.
+
+3. **Paritas Re-Settlement Independen (`QA 3`, Eksekusi 1xBet & Zeus):**
+
+| Kategori Uji | `N` / `dec` | **EffWR%** | **ROI 1xBet** | **ROI Zeus** | Paritas |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `pm_dedup.Q1_NEG_POS.AWAY` | `9` / `8` | `50.00%` | `-1.84%` | `+3.73%` | **0 mismatch** |
+| `pm_dedup.Q3A_H_LT_A.AWAY` | `43` / `39` | `60.26%` | `+14.13%` | `+20.61%` | **0 mismatch** |
+| `pm_dedup.Q3B_H_GT_A.HOME` | `33` / `32` | `48.44%` | `-4.14%` | `+2.35%` | **0 mismatch** |
+| `pm_dedup.abs_2_to_5.HIGHER` | `24` / `22` | `61.36%` | `+13.92%` | `+18.74%` | **0 mismatch** |
+| `comb_pooled.abs_2_to_5.HIGHER` | `155` / `142` | `58.45%` | `+14.05%` | `+17.33%` | **0 mismatch** |
+| `comb_pooled.p2_to_p5.HOME` | `70` / `66` | `53.03%` | `+4.54%` | `+7.87%` | **0 mismatch** |
+| `comb_pooled.m5_to_m2.AWAY` | `85` / `76` | `63.16%` | `+21.88%` | `+25.13%` | **0 mismatch** |
+
+### 16.2 Status & Kewajiban Tahap 4 (`python-programmer`)
+
+- **`STATUS: LOLOS`** — seluruh perhitungan kuadran, rentang spread, dan grid 2D bebas bug, bebas kebocoran data, dan terkonfirmasi konservasi AH.
+- **Catatan Kejujuran Statistik:** Pada populasi `141` laga awal (`Home baseline 37–39%` vs `Away baseline 53–57%`), hanya rentang gabungan `abs_2_to_5` (`comb_pooled`, `n_dec=142`, `58.45%`) yang menyentuh `LCB95 = 50.23%` (`p = 0.044`), sedangkan di `deduped 1-per-laga` Pre-Match (`n_dec = 22`) batas bawah Wilson masih `40.83%` dan robustness di `all_same_line` (baris non-balanced) melemah ke `50.00%`. Oleh karena itu sinyal tetap berlabel `CROSS_BOOK_LOW_SAMPLE_EXPLORATORY`.
+- **Mandat Tahap 4 (`python-programmer`):** Perluas `src/analysis/cross_bookmaker.py`, `src/analysis/__init__.py`, dan `tests/test_cross_bookmaker_analysis.py` untuk fitur analisis pola selisih poin odds berpatokan 1xBet secara *offline* tanpa menyentuh `src/rules/`.

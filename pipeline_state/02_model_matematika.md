@@ -3085,3 +3085,346 @@ $$\text{indo\_to\_decimal}(x) = \begin{cases} \operatorname{round}(1.0 + x,\; 4)
 | **Even Money Boundary** | `-1.00` \| `+1.00` | `2.0000` \| `2.0000` | `0.0000` | `0.00%` | `0.5000` |
 
 *(Pada mode `priceStyle="Euro"`, nilai `odds_home_indo` dan `odds_away_indo` disimpan sebagai `None` agar kolom Indo selalu merepresentasikan angka asli native dari API tanpa inversi tak langsung.)*
+
+
+---
+
+## 14. Evaluasi Komprehensif v5 Clean: Pembagian 2 Rezim Handicap (`<= +0.50` vs `>= +0.75`), Counterfactual Pergeseran Garis Pre-Match, & Re-Benchmark Seluruh Model (`quant-modeler`)
+
+*(Seluruh angka pada bagian ini dihasilkan langsung di terminal melalui `scratch/sim_v5_regime_and_shift.py` (`2.8s`, nol kalkulasi manual) terhadap `pipeline_state/dataset_prematch_v5_clean.json` (`N=2.838`, `pure_new_after_v4=1.351`), `pipeline_state/dataset_live_v5_clean.json` (`N=2.593`, `pure_new_after_live_v1=1.211`), dan `scratch/rule_evaluations_v5_reconciled.json` (`N=194`), serta disimpan lengkap ke `pipeline_state/quant_v5_regime_and_shift_results.json`.)*
+
+### 14.1 Formulasi Pembagian 2 Rezim Handicap (MECE) & Pembuktian Observasi #1 (Mekanisme Waktu & Pasar pada `>= +0.75` / `>= +1.00`)
+
+Untuk setiap sinyal atau taruhan dengan sisi pilihan $s \in \{\texttt{home}, \texttt{away}\}$ dan garis referensi berorientasi Home $L_{\text{home}}$, garis perspektif tim pilihan didefinisikan secara tunggal:
+$$\text{picked\_line}(L_{\text{home}}, s) = \begin{cases} \operatorname{round}(+L_{\text{home}}, 2), & s = \texttt{home} \\ \operatorname{round}(-L_{\text{home}}, 2), & s = \texttt{away} \end{cases}$$
+
+Setiap himpunan taruhan dipartisi menjadi 2 rezim *mutually exclusive and collectively exhaustive* (MECE) serta 2 sub-bucket diagnostik ($\epsilon = 10^{-9}$):
+- **Rezim A (`<= +0.50`):** $\text{picked\_line} \le +0{,}50 + \epsilon$ *(memberi voor $< 0{,}00$, DNB $0{,}00$, hingga $+0{,}25$ dan $+0{,}50$).*
+- **Rezim B (`>= +0.75`):** $\text{picked\_line} \ge +0{,}75 - \epsilon$, dengan sub-pecahan **`+0.75`** ($|\text{picked\_line} - 0{,}75| \le \epsilon$) vs **`>= +1.00`** ($\text{picked\_line} \ge +1{,}00 - \epsilon$).
+
+**Bukti Kuantitatif Peluruhan Waktu & Pemampatan Odds pada Live (`>= +1.00`) vs (`<= +0.50`):**
+
+Pada interval *Live* tanpa perubahan skor (*score unchanged & comparable*), pergerakan odds pada posisi **`>= +1.00`** jauh lebih agresif dibanding **`<= +0.50`**, namun berujung ROI negatif:
+
+| Segmen Intra-Live (Skor Sama) | Sub-Bucket | $N_{\text{total}}$ | Rata-rata Drop Odds ($\Delta O$) | Proporsi Drop $> 0{,}05$ | Saat Drop $> 0{,}05$: $N_{\text{dec}}$ | EffWR% | ROI% | Avg Odds |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`m1_to_m20`** ($1'\to 20'$) | `<= +0.50` | `2.158` | `-0.0509` *(odds naik)* | `30.44%` | `618` | `48.38%` | `-8.30%` | `1.7632` |
+| **`m1_to_m20`** ($1'\to 20'$) | `+0.75` | `156` | `+0.1420` | `77.56%` | `121` | `49.59%` | `+1.13%` | `1.7564` |
+| **`m1_to_m20`** ($1'\to 20'$) | **`>= +1.00`** | `324` | **`+0.1912`** | **`82.72%`** | `240` | `56.88%` | `+2.48%` | `1.6947` |
+| **`g1_inst_to_p10`** (*Post-Gol 1*) | `<= +0.50` | `1.490` | `-0.1056` *(odds naik)* | `16.31%` | `227` | `49.12%` | `-6.17%` | `1.7839` |
+| **`g1_inst_to_p10`** (*Post-Gol 1*) | `+0.75` | `165` | `+0.0738` | `55.76%` | `92` | `48.91%` | `-1.60%` | `1.7793` |
+| **`g1_inst_to_p10`** (*Post-Gol 1*) | **`>= +1.00`** | `837` | **`+0.1448`** | **`78.02%`** | `594` | **`48.91%`** | **`-7.06%`** (`-46.11u`) | `1.7271` |
+
+*Interpretasi Matematika:* Di jendela pasca-gol pertama (`g1_inst_to_p10`), ketika bandar memasang `picked_line >= +1.00` (mis. skor `0-1` dan garis sisa masih `0.00` atau `+0.25`), `78.02%` kasus mengalami penurunan odds $> 0{,}05$ secara otomatis akibat peluruhan waktu $\tau_t$ (*time decay*) sementara kemenangan aktual tertinggal hanya `48.91%` dengan avg odds terkompresi ke `1.7271` (`-7.06%` ROI). Hal ini memvalidasi Observasi #1 pada sinyal Live seperti **`LIVE_M03`**, **`LIVE_S06`**, dan **`V3_OVR_E5`**:
+- Pada DB nyata **`rule_evaluations` (`N=194`)**: `111 / 194` (`57.2%`) sinyal terkirim berada di `>= +0.75` (`94` di `>= +1.00`). Pada `LIVE_M03` DB (`N=32`), **`<= +0.50` (`n=18`) mencapai `61.11% EffWR / +10.15% ROI`** vs **`>= +0.75` (`n=14`) yang jatuh ke `35.71% EffWR / -30.10% ROI`**.
+- Pada `LIVE_S06` v5 (`N=62`): **`<= +0.50` (`n=8`) mencatat `75.00% EffWR (+41.07% ROI)`** vs **`>= +0.75` (`n=54`, `50` di `>= +1.00`) hanya `57.41% EffWR (+12.26% ROI)`**.
+- Pada `V3_OVR_E5` Pre-Match v5 (`N=67`): **`<= +0.50` (`n=21`) `61.90% EffWR (+1.24% ROI)`** vs **`>= +0.75` (`n=45` dec) `50.00% EffWR (-6.45% ROI)`**. *(Catatan pengecualian empiris: tidak semua rule rusak di `>= +0.75` — misalnya `V3_WK_E1` dan `LIVE_E04` masih mencatatkan ROI positif di `+0.75`.)*
+
+---
+
+### 14.2 Counterfactual Pergeseran Garis Pre-Match (`L_ref` vs `pre_10m_main_line` — Observasi #2)
+
+Pada `865` laga Pre-Match terkomparasi di mana garis balanced utama `pre_10m_main_line` bergeser menjauhi `ref_handicap_line` (*paired zero-leakage counterfactual*; `0` baris hilang):
+
+| Kohort / Aturan Sinyal | $N_{\text{shifted}}$ | **Before (`L_ref`)**: EffWR \| ROI \| Odds | **After (`L_10m_main`)**: EffWR \| ROI \| Odds | Delta (`After - Before`) | Kesimpulan Worth-It? |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Broad Comparable `follow_dropped`** | `865` | `52.65%` \| `-5.21%` \| `1.6638` | `45.74%` \| `-6.22%` \| `1.8919` | `EffWR -6.91pp` \| **`ROI -1.01pp`** | **TIDAK** (`-8.74u`; rugi walau odds naik `+0.228`) |
+| **Broad `follow_dropped` (Slippage `-0.03`/`-0.05`)** | `865` | `-6.69%` / `-7.68%` ROI | `-7.51%` / `-8.36%` ROI | `ROI -0.82pp` / `-0.68pp` | **TIDAK** |
+| **Broad `giving_drop`** | `353` | `52.38%` \| `-5.65%` \| `1.6677` | `44.96%` \| `-7.78%` \| `1.8792` | `EffWR -7.42pp` \| **`ROI -2.13pp`** | **TIDAK** |
+| **Broad `receiving_drop`** | `403` | `52.20%` \| `-5.14%` \| `1.6623` | `47.00%` \| `-5.25%` \| `1.8941` | `EffWR -5.20pp` \| `ROI -0.11pp` | **NETRAL / SEDIKIT RUGI** |
+| **`V3_WK_E2` [TG]** *(contoh `-0.75 -> -1.00`)* | `39` | **`64.29%` \| `+13.92%`** \| `1.6415` | **`52.94%` \| `+8.28%`** \| `1.8491` | `EffWR -11.35pp` \| **`ROI -5.64pp`** (`-2.20u`) | **JANGAN PINDAH** — pertahankan `L_ref`! |
+| **`V3_OVR_E5` [TG]** | `65` | `52.34%` \| `-6.23%` \| `1.6257` | `48.33%` \| `-5.73%` \| `1.8466` | `EffWR -4.01pp` \| `ROI +0.50pp` | **Sama-sama negatif**; tidak menyelamatkan |
+| **`V3_WK_E1` [TG]** | `37` | `65.71%` \| `+12.79%` \| `1.6602` | `60.00%` \| **`+17.75%`** \| `1.8734` | `EffWR -5.71pp` \| **`ROI +4.96pp`** | *Tradeoff* (`54.05%` pasangan lebih baik di `10m`, namun EffWR turun) |
+| **`SNIPER_TB02_TB01` [TG]** | `39` | `61.54%` \| `+13.07%` \| `1.6993` | `60.81%` \| **`+20.36%`** \| `1.9389` | `EffWR -0.73pp` \| **`ROI +7.29pp`** (`+2.84u`) | **LAYAK DIUJI OOS** (`56.41%` pasangan lebih baik, avg odds `+0.24`) |
+| **Portfolio Non-Conflict Telegram (`N=172`)** | `172` | `58.48%` \| `+4.09%` \| `1.6494` | `53.14%` \| `+5.24%` \| `1.8678` | `EffWR -5.34pp` \| `ROI +1.15pp` (`+1.97u`) | **JANGAN UBAH GLOBAL** (hanya `+1.15pp` ROI dengan penurunan WR `-5.34pp`) |
+
+*Mekanisme Kausal Observasi #2:* Pada `865 / 865` (`100%`) kasus `follow_dropped`, garis `pre_10m_main_line` bergerak **searah dengan tim yang odds-nya turun (`toward_picked`)** — misalnya dari `-0.75` ke `-1.00` — sehingga `After` menaikkan odds rata-rata `+0.2281` (`1.66 -> 1.89`) tetapi menurunkan *Effective Win Rate* sebesar `-6.91pp` karena kemenangan selisih 1 gol berubah menjadi *Push/Lose*. Akibatnya pada **`V3_WK_E2`**, mengambil `-1.00` justru menghilangkan hampir separuh profit (`+5.43u -> +3.23u`). Pindah ke `pre_10m_main_line` hanya menarik secara ROI pada `SNIPER` (`+7.29pp` ROI) dan `V3_WK_E1` (`+4.96pp` ROI).
+
+---
+
+### 14.3 Komparasi Aturan Sinyal Telegram: Benchmark Lama vs Dataset Bersih v5 vs Pure New OOS vs DB Nyata (`N=194`), Terpecah 2 Rezim
+
+#### A. Sinyal Pre-Match (`dataset_prematch_v5_clean.json`, `N=2.838`)
+
+| Aturan Telegram | Benchmark Lama (`v1..v4`) | **v5 Clean ALL** | **v5 `<= +0.50`** | **v5 `>= +0.75`** *(Sub: `+0.75` \| `>=+1`)* | **Pure New Post-v4 OOS** (`ALL` \| `<=+0.50` \| `>=+0.75`) | **DB Live-Fired (`rule_evaluations`)** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`V3_OVR_E5`** | `n=48` \| `70.83%` \| `+21.17%` | `n=66` \| `53.79%` \| `-4.04%` | `n=21` \| **`61.90%`** \| `+1.24%` | `n=45` \| `50.00%` \| `-6.45%` (`38.46%` \| `54.69%`) | `n=35` \| `44.29%` (`50.00%` \| `41.30%`) | `n=35` \| `48.57%` \| `-12.35%` (`<=0.5: 57.69%`, `>=0.75: 43.18%`) |
+| `V3_OVR_E5_SUPER_GT020` | `n=20` \| `82.50%` \| `+36.48%` | `n=26` \| `51.92%` \| `-10.14%` | `n=8` \| `50.00%` \| `-18.55%` | `n=18` \| `52.78%` \| `-6.59%` (`42.86%` \| `59.09%`) | `n=14` \| `35.71%` (`0.00%` \| `50.00%`) | *(Sub-tier dari `V3_OVR_E5`)* |
+| **`V3_WK_E1`** | `n=42` \| `61.90%` \| `+9.13%` | `n=56` \| **`62.50%`** \| `+9.81%` | `n=23` \| `56.52%` \| `-1.18%` | `n=33` \| **`66.67%`** \| `+16.83%` (`70.00%` \| `65.22%`) | `n=35` \| **`61.43%`** (`59.38%` \| `63.16%`) | `n=35` \| **`61.43%`** \| `+7.63%` (`<=0.5: 59.38%`, `>=0.75: 63.16%`) |
+| **`V3_WK_E2`** | `n=46` \| `71.74%` \| `+24.99%` | `n=42` \| **`63.10%`** \| `+12.99%` | `n=42` \| **`63.10%`** \| `+12.99%` | `n=0` *(100% di `<= +0.50`)* | `n=17` \| `50.00%` \| `-7.21%` (`50.00%` \| `n=0`) | `n=18` \| `50.00%` \| `-5.20%` (`100%` di `<=+0.50`) |
+| **`SNIPER_TB02_TB01`** | `n=32` \| `82.81%` \| `+44.44%` | `n=48` \| **`62.50%`** \| `+16.09%` | `n=37` \| `58.11%` \| `+8.87%` | `n=11` \| `77.27%` \| `+40.35%` (`100%` \| `68.75%`) | `n=20` \| **`37.50%`** \| `-21.69%` (`28.57%` \| `58.33%`) | `n=19` \| **`34.21%`** \| `-26.41%` (`<=0.5: 23.08%`, `>=0.75: 58.33%`) |
+| `SAME_SIDE_CONFLUENCE` | `n=6` \| `100.00%` \| `+70.60%` | `n=8` \| `81.25%` \| `+52.17%` | `n=4` \| `75.00%` \| `+41.42%` | `n=4` \| `87.50%` \| `+62.92%` | `n=4` \| `62.50%` \| `+33.32%` | — |
+| `PORTFOLIO_NON_CONFLICT` | — | `n=201` \| `59.25%` \| `+7.10%` | `n=119` \| `59.66%` \| `+7.33%` | `n=82` \| `58.65%` \| `+6.76%` | `n=99` \| `48.48%` \| `-12.31%` | — |
+
+#### B. Sinyal Live (`dataset_live_v5_clean.json`, `N=2.593`)
+
+| Aturan Live / Portofolio | Benchmark Lama (`dataset_live_full`) | **v5 Clean ALL** | **v5 `<= +0.50`** | **v5 `>= +0.75`** *(Sub: `+0.75` \| `>=+1`)* | **Pure New Post-Live-v1 OOS** (`ALL` \| `<=+0.50` \| `>=+0.75`) | **DB Live-Fired (`rule_evaluations`)** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`LIVE_S06`** *(Induk Opsi D)* | `n=37` \| `78.38%` \| `+47.35%` | `n=62` \| `59.68%` \| `+15.98%` | `n=8` \| **`75.00%`** \| `+41.07%` | `n=54` \| `57.41%` \| `+12.26%` (`75.00%` \| `56.00%`) | `n=37` \| **`47.30%`** \| `-6.18%` (`33.33%` \| `48.53%`) | `n=28` \| `48.21%` \| `-2.26%` (`<=0.5: 50.0% (n=2)`, `>=0.75: 48.08%`) |
+| `LIVE_S06_M07` *(Tier 5–7%)* | `n=23` \| `84.78%` \| `+59.24%` | `n=46` \| `59.78%` \| `+16.48%` | `n=7` \| **`85.71%`** \| `+61.23%` | `n=39` \| `55.13%` \| `+8.45%` (`100%` \| `53.95%`) | `n=30` \| `45.00%` \| `-9.71%` (`50.0%` \| `44.64%`) | — |
+| `LIVE_S06_M06` *(Weekend)* | `n=31` \| `82.26%` \| `+53.49%` | `n=45` \| `66.67%` \| `+30.32%` | `n=7` \| **`85.71%`** \| `+61.23%` | `n=38` \| `63.16%` \| `+24.63%` (`50.0%` \| `63.89%`) | `n=24` \| `52.08%` \| `+4.51%` (`50.0%` \| `52.27%`) | — |
+| **`LIVE_M03`** *(Opsi B M20)* | `n=63` \| `73.02%` \| `+37.17%` | `n=73` \| `60.27%` \| `+12.41%` | `n=30` \| `60.00%` \| `+8.49%` | `n=43` \| `60.47%` \| `+15.08%` (`77.78%` \| `55.88%`) | `n=34` \| `50.00%` (`58.82%` \| **`41.18%`**) | `n=32` \| `50.00%` \| `-7.46%` (**`<=0.5: 61.11% +10.15%`**, **`>=0.75: 35.71% -30.10%`**) |
+| **`LIVE_M02`** *(Opsi B G1)* | `n=56` \| `75.00%` \| `+42.56%` | `n=57` \| **`64.91%`** \| `+23.21%` | `n=3` \| `100.00%` \| `+84.63%` | `n=54` \| `62.96%` \| `+19.92%` (`66.67%` \| `62.75%`) | `n=29` \| **`60.34%`** \| `+14.49%` (`100%` \| `57.41%`) | `n=22` \| **`61.36%`** \| `+17.24%` (`<=0.5: 100% (n=1)`, `>=0.75: 59.52%`) |
+| **`PORTFOLIO_OPSI_B_AND_D`** | — | `n=188` \| `61.70%` \| `+17.27%` | `n=41` \| **`65.85%`** \| `+20.42%` | `n=147` \| `60.54%` \| `+16.41%` (`75.00%` \| `58.78%`) | `n=98` \| `53.06%` \| `+1.93%` (`59.09%` \| `51.32%`) | **Total DB `N=194`** (`dec=189`): `51.32%` \| `-3.46%` (`<=0.5: 51.85%`, `>=0.75: 50.93%`) |
+
+---
+
+### 14.4 Papan Peringkat Top-5 Deduplicated: Pre-Match & Live *(Menampilkan `ALL`, `<= +0.50`, `>= +0.75`, & `Pure New OOS`)*
+
+#### A. PRE-MATCH (`68` Strategi Scorecard + `4` Aturan Telegram, Dideduplikasi per Keluarga Logika; Syarat Keandalan `n_dec >= 15`)
+
+1. **Top 5 EffWR Tertinggi (Keseluruhan `ALL`):**
+
+| Rank | ID Strategi / Model | Kelas QA | **ALL** (`n_dec` \| EffWR \| ROI \| LCB95) | **`<= +0.50`** (`n_dec` \| EffWR \| ROI) | **`>= +0.75`** (`n_dec` \| EffWR \| ROI) | **Pure New OOS** (`n_dec` \| EffWR) |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: |
+| **1** | `V3_OVR_E6_follow_seg1_any_away_opp_rise_012_018` | `DATA_MINED` *(Cliff warn)* | `66` \| **`67.42%`** \| `+20.44%` \| `55.43%` | `33` \| `59.09%` \| `+8.28%` | `33` \| `75.76%` \| `+32.95%` | `38` \| **`63.16%`** |
+| **2** | `V3_ND_S2_follow_cum_rec_drop_gt_rise` | `STRUCTURAL` *(HHI warn)* | `36` \| **`63.89%`** \| `+26.24%` \| `47.58%` | `15` \| `50.00%` \| `+0.89%` | `21` \| `73.81%` \| `+44.35%` | `15` \| `53.33%` |
+| **3** | **`V3_WK_E2`** `[TG]` | `TELEGRAM / DATA_MINED` | `42` \| **`63.10%`** \| `+12.99%` \| `47.99%` | `42` \| **`63.10%`** \| `+12.99%` | `0` \| `—` | `17` \| `50.00%` |
+| **4** | **`SNIPER_TB02_TB01`** `[TG]` | `TELEGRAM / DATA_MINED` | `48` \| **`62.50%`** \| `+16.09%` \| `48.36%` | `37` \| `58.11%` \| `+8.87%` | `11` \| `77.27%` \| `+40.35%` | `20` \| `37.50%` *(kolaps)* |
+| **5** | **`V3_WK_E1`** `[TG]` | `TELEGRAM / EXPLORATORY` | `56` \| **`62.50%`** \| `+9.81%` \| `49.41%` | `23` \| `56.52%` \| `-1.18%` | `33` \| `66.67%` \| `+16.83%` | `35` \| **`61.43%`** |
+
+*(Khusus Rezim **`<= +0.50`** dengan `n_dec >= 15`: #1 `V3_WK_E2 [TG]` `63.10%` (`n=42`), #2 **`V3_OVR_E5 [TG]` `61.90%` (`n=21`, vs `50.00%` di `>=+0.75`)**, #3 `V3_OVR_S6_follow_cum_skew_to_bal_giv` `60.64%` (`n=47`), #4 `ND_E1_follow_cum_giving_active_late_002_010` `59.56%` (`n=68`), #5 `V3_OVR_E6` `59.09%` (`n=33`).)*
+
+2. **Top 5 Potensi Terbaik ke Depannya (`PotentialScore` = `0.35·LCB95 + 0.25·OOS_EffWR + 0.20·ROI_norm + 0.20·Sampel − Penalti_Overfit`):**
+
+| Rank | ID Strategi / Model | `PotScore` | **ALL** (`n_dec` \| EffWR \| ROI) | **`<= +0.50`** \| **`>= +0.75`** | **Pure New OOS** \| *Catatan Ketahanan* |
+| :---: | :--- | :---: | :---: | :---: | :--- |
+| **1** | `V3_OVR_E6_follow_seg1_any_away_opp_rise_012_018` | **`65.28`** | `66` \| `67.42%` \| `+20.44%` | `59.09%` (`33`) \| `75.76%` (`33`) | `38` \| **`63.16%`** \| *L2O +17.66%, 11/15 hari+; waspadai cliff historis* |
+| **2** | **`V3_WK_E1`** `[TG]` | **`63.28`** | `56` \| `62.50%` \| `+9.81%` | `56.52%` (`23`) \| `66.67%` (`33`) | `35` \| **`61.43%`** \| *Paling stabil di OOS Pre-Match (`HHI=0.0256`, `5/8` hari+)* |
+| **3** | `V3_WK_S2_follow_cum_giv_rise_gt_drop` | **`60.35`** | `206` \| `55.34%` \| `+0.93%` | `55.34%` (`206`) \| `0` | `91` \| `52.75%` \| *100% di `<= +0.50`, sampel besar, ROI tipis* |
+| **4** | `WK_E5_follow_seg1_receiving_010_020` | **`59.38`** | `75` \| `60.00%` \| `+4.65%` | `54.55%` (`33`) \| `64.29%` (`42`) | `43` \| **`61.63%`** \| *Induk lebar dari `V3_WK_E1`, bertahan di OOS* |
+| **5** | `V3_OVR_S3_follow_cum_giv_vig_compressed` | **`58.88`** | `70` \| `56.43%` \| `+7.42%` | `56.43%` (`70`) \| `0` | `32` \| `46.88%` \| *100% di `<= +0.50`, ROI `+7.42%` (OOS menurun)* |
+
+*(Jika dibatasi hanya pada irisan **`<= +0.50`**, Top 5 Potensi Terbaik berturut-turut: `V3_WK_S2` (`60.35`), `V3_OVR_S3` (`58.88`), `ND_E1` (`58.46`, `OOS 54.55%`), `V3_OVR_S6` (`57.19`), dan `V3_WK_S1` (`57.19`).)*
+
+3. **Top 5 Sampel Terbanyak (`Pre-Match`):**
+
+| Rank | ID Strategi / Model | Kelas QA | **`n_dec`** | **ALL** (EffWR \| ROI) | **`<= +0.50`** (`n` \| EffWR \| ROI) | **`>= +0.75`** (`n` \| EffWR \| ROI) |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: |
+| **1** | `S06_cum_giving_active_late_broad` | `DEPRECATED_OOS` | **`550`** | `50.64%` \| `-4.63%` | `550` \| `50.64%` \| `-4.63%` | `0` |
+| **2** | `S10_fade_seg2_receiving_away` | `DEPRECATED_OOS` | **`438`** | `45.32%` \| `-4.74%` | `438` \| `45.32%` \| `-4.74%` | `0` |
+| **3** | `S08_fade_cum_receiving_overdrop_010_035` | `DEPRECATED_OOS` | **`337`** | `43.62%` \| `-4.32%` | `337` \| `43.62%` \| `-4.32%` | `0` |
+| **4** | `OVR_E2_follow_cum_giving_active_late_000_010` | `DEPRECATED_OOS` | **`283`** | `52.47%` \| `+0.94%` | `283` \| `52.47%` \| `+0.94%` | `0` |
+| **5** | `OVR_E1_follow_cum_giving_bin_005_010` | `DEPRECATED_OOS` | **`274`** | `51.28%` \| `-2.05%` | `274` \| `51.28%` \| `-2.05%` | `0` |
+
+---
+
+#### B. LIVE (`22` Strategi Master Live v1 `LIVE_S01..M07`; Syarat Keandalan `n_dec >= 15`)
+
+1. **Top 5 EffWR Tertinggi (Keseluruhan `ALL`):**
+
+| Rank | ID Strategi | Kelas QA | **ALL** (`n_dec` \| EffWR \| ROI \| LCB95) | **`<= +0.50`** (`n_dec` \| EffWR \| ROI) | **`>= +0.75`** (`n_dec` \| EffWR \| ROI) | **Pure New OOS** (`n_dec` \| EffWR) |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: |
+| **1** | `LIVE_M04` | `DATA_MINED` *(N<30)* | `28` \| **`71.43%`** \| `+33.20%` \| `52.94%` | `7` \| `57.14%` \| `+3.79%` | `21` \| `76.19%` \| `+43.00%` | `11` \| `54.55%` |
+| **2** | `LIVE_M05` | `DATA_MINED` | `42` \| **`69.05%`** \| `+28.85%` \| `53.97%` | `12` \| `66.67%` \| `+21.56%` | `30` \| `70.00%` \| `+31.76%` | `19` \| `57.89%` |
+| **3** | `LIVE_E04` | `EXPLORATORY_GRID` | `35` \| **`67.14%`** \| `+35.98%` \| `50.58%` | `12` \| `58.33%` \| `+21.05%` | `23` \| `71.74%` \| `+43.77%` | `17` \| **`64.71%`** |
+| **4** | **`LIVE_M06`** `[TG sub]` | `DATA_MINED` | `45` \| **`66.67%`** \| `+30.32%` \| `52.07%` | `7` \| `85.71%` \| `+61.23%` | `38` \| `63.16%` \| `+24.63%` | `24` \| `52.08%` |
+| **5** | **`LIVE_E02`** | `EXPLORATORY_GRID` | `83` \| **`65.66%`** \| `+29.62%` \| `54.96%` | `70` \| **`65.00%`** \| **`+27.42%`** | `13` \| `69.23%` \| `+41.98%` | `34` \| **`66.18%`** |
+
+*(Khusus Rezim **`<= +0.50`** dengan `n_dec >= 15`: #1 **`LIVE_E02`** **`65.00%`** (`n=70`, `+27.42%` ROI, `OOS=66.13%`), #2 **`LIVE_M03 [TG]`** **`60.00%`** (`n=30`, `+8.49%` ROI, `OOS=58.82%`), #3 `LIVE_S05` **`58.33%`** (`n=36`), #4 `LIVE_S02` `54.65%` (`n=129`), #5 `LIVE_S03` `54.00%` (`n=50`).)*
+
+2. **Top 5 Potensi Terbaik ke Depannya (`Live`):**
+
+| Rank | ID Strategi | `PotScore` | **ALL** (`n_dec` \| EffWR \| ROI) | **`<= +0.50`** \| **`>= +0.75`** | **Pure New OOS** \| *Catatan Ketahanan* |
+| :---: | :--- | :---: | :---: | :---: | :--- |
+| **1** | **`LIVE_E02`** *(g2_p10 ROM giving)* | **`67.71`** | `83` \| **`65.66%`** \| **`+29.62%`** | **`65.00%`** (`70`) \| `69.23%` (`13`) | `34` \| **`66.18%`** (`+30.77%` ROI) \| *Kandidat #1 terkuat! `84.3%` di `<=+0.50`, `L2O +26.54%`, `12/14` hari+* |
+| **2** | **`LIVE_M02`** `[TG]` | **`62.91`** | `57` \| `64.91%` \| `+23.21%` | `100%` (`3`) \| `62.96%` (`54`) | `29` \| **`60.34%`** (`+14.49%` ROI) \| *Satu-satunya rule TG saat ini >60% di OOS; namun `94.7%` di `>=+0.75`* |
+| **3** | **`LIVE_S06`** `[TG]` | **`61.56`** | `62` \| `59.68%` \| `+15.98%` | **`75.00%`** (`8`) \| `57.41%` (`54`) | `37` \| `47.30%` (`-6.18%` ROI) \| *Hanya sehat jika `<= +0.50` atau akhir pekan (`M06`)* |
+| **4** | `LIVE_S01` *(G1 trailing >=16')* | **`61.15`** | `973` \| `51.85%` \| `+6.26%` | `53.29%` (`167`) \| `51.55%` (`806`) | `461` \| `51.41%` (`+5.05%` ROI) \| *Fondasi volume besar paling stabil* |
+| **5** | `LIVE_S05` *(M20 fade fav skewed)* | **`61.11`** | `93` \| `58.06%` \| `+9.20%` | `58.33%` (`36`) \| `57.89%` (`57`) | `40` \| `50.00%` (`OOS<=0.50: 57.89%`) \| *Stabil di rezim `<= +0.50`* |
+
+*(Jika dibatasi pada irisan **`<= +0.50`**, Top 5 Potensi Terbaik Live: #1 **`LIVE_E02`** (`66.68`), #2 `LIVE_S02` (`60.64`), #3 `LIVE_S01` (`59.75`), #4 `LIVE_S04` (`59.58`), #5 `LIVE_S10` (`56.91`).)*
+
+3. **Top 5 Sampel Terbanyak (`Live`):**
+
+| Rank | ID Strategi | Kelas QA | **`n_dec`** | **ALL** (EffWR \| ROI) | **`<= +0.50`** (`n` \| EffWR \| ROI) | **`>= +0.75`** (`n` \| EffWR \| ROI) |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: |
+| **1** | `LIVE_S01` *(g1_inst_trailing_min16)* | `STRUCTURAL` | **`973`** | `51.85%` \| `+6.26%` | `167` \| **`53.29%`** \| `+8.10%` | `806` \| `51.55%` \| `+5.89%` |
+| **2** | `LIVE_S02` *(g1_inst_trailing_tier57)* | `STRUCTURAL_OOS` | **`727`** | `52.06%` \| `+6.42%` | `129` \| **`54.65%`** \| `+11.41%` | `598` \| `51.51%` \| `+5.38%` |
+| **3** | `LIVE_S04` *(g1_inst_fav_trailing)* | `STRUCTURAL` | **`311`** | `52.57%` \| `+8.52%` | `160` \| **`53.12%`** \| `+7.89%` | `151` \| `51.99%` \| `+9.17%` |
+| **4** | `LIVE_S09` *(ht_fade_extreme_sdi050)* | `STRUCTURAL` | **`220`** | `48.86%` \| `+2.98%` | `73` \| `47.95%` \| `+0.79%` | `147` \| `49.32%` \| `+4.02%` |
+| **5** | `LIVE_S10` *(m50_fav_drawing_goals)* | `STRUCTURAL` | **`186`** | `48.92%` \| `+4.66%` | `186` \| `48.92%` \| `+4.66%` | `0` |
+
+### 14.5 Mandat Audit QA Wajib bagi Tahap 3 (`backtester-qa`)
+Tahap 3 wajib menjalankan audit independen *offline* melalui `scratch/qa_v5_regime_and_shift.py` atas seluruh hasil di atas:
+1. Verifikasi **invarian MECE** (`ALL == <=+0.50 + >=+0.75`, `>=+0.75 == +0.75 + >=+1.00`, dan konservasi profit `±1e-3`) di seluruh `68 + 7 + 22 + 4 + portofolio + 194` entitas.
+2. Uji batas presisi IEEE-754 dan pembalikan perspektif Home/Away pada `+0.50` vs `+0.75`.
+3. Re-settlement independen terhadap seluruh kasus `shifted` (`L_ref` vs `pre_10m_main_line`) langsung dari `pre_10m_window` + *slippage stress test* `-0.03`/`-0.05`.
+4. Audit Brier, `0 < prob_novig < 1`, dan `0` mismatch terhadap `rule_evaluations_v5_reconciled.json` (`N=194`).
+
+
+---
+
+## 15. Evaluasi Zeus Standalone & Model Analisis Cross-Bookmaker Zeus vs 1xBet (Pre-Match & Live) (`quant-modeler`)
+
+*(Seluruh angka dihasilkan di terminal via `scratch/sim_zeus_and_crossbook_v1.py` [`0.3s`, nol kalkulasi manual] terhadap `dataset_zeus_standalone_v1.json` dan `dataset_crossbook_v1.json` [`137` laga *finished external_api* terverifikasi, `0` *score_synced=False*], serta disimpan lengkap ke `pipeline_state/quant_zeus_crossbook_v1_results.json`. Karena populasi Zeus baru mencakup **`137`** laga dari ~30 jam pengumpulan awal, seluruh sinyal baru berlabel **`CROSS_BOOK_LOW_SAMPLE_EXPLORATORY`**.)*
+
+---
+
+### 15.1 Bagian 1: Re-Evaluasi Analisa & Modul 1xBet pada Data Zeus *(Apples-to-Apples + Eksekusi 1xBet vs Zeus)*
+
+#### A. Pre-Match Standalone pada Zeus
+1. **Strict 3-Point (`PRE_5H -> PRE_1H -> PRE_10M`, `N = 8` laga):** Cakupan baru `8` laga karena pengumpulan Zeus dimulai `2026-12-06 16:30 WIB` sehingga sebagian besar jadwal 5 jam pra-kickoff belum terekam penuh; `4` aturan Telegram Pre-Match mencetak `0` trigger di `8` laga ini.
+2. **Late Pre-Match Berbasis Jendela Zeus (`PRE_1H -> PRE_10M`, `N = 64` comparable Zeus / `N = 66` 1xBet pada laga identik; `PRE_30M -> PRE_10M`, `N = 46` terpicu):**
+
+| Pola Pre-Match (`1H -> 10M` & `30M -> 10M`) | Venue Sinyal -> Eksekusi | **ALL** (`N`/`dec` \| EffWR \| ROI \| Odds) | **`<= +0.50`** (`N` \| EffWR \| ROI) | **`>= +0.75`** (`N` \| EffWR \| ROI) |
+| :--- | :--- | :---: | :---: | :---: |
+| `1H->10M`: **`follow_giving_drop`** | Zeus -> Zeus (`N=20`) | `20`/`20` \| `40.00%` \| `-17.51%` \| `1.8846` | `20` \| `40.00%` \| `-17.51%` | `0` |
+| `1H->10M`: **`follow_giving_drop`** | 1xBet -> 1xBet (`N=19`) | `19`/`19` \| `44.74%` \| `-8.66%` \| `1.7845` | `19` \| `44.74%` \| `-8.66%` | `0` |
+| `1H->10M`: **`fade_giving_drop`** | Zeus -> Zeus (`N=20`) | `20`/`20` \| **`52.50%`** \| **`+12.59%`** \| `2.0098` | `6` \| `50.00%` \| `+15.72%` | `14` \| `53.57%` \| `+11.25%` |
+| `1H->10M`: **`follow_receiving_drop`** | Zeus -> Zeus (`N=24`) | `24`/`24` \| **`56.25%`** \| **`+17.90%`** \| `1.8795` | `11` \| `50.00%` \| `+9.82%` | `13` \| **`61.54%`** \| `+24.74%` |
+| `1H->10M`: `follow_receiving_drop` | Zeus -> **1xBet** (`N=24`) | `24`/`24` \| `56.25%` \| `+14.09%` \| `1.8106` | — | — |
+| `1H->10M`: `follow_receiving_drop` | 1xBet -> 1xBet (`N=17`) | `17`/`16` \| `62.50%` \| `+25.32%` \| `1.7567` | `5` \| `60.00%` \| `+29.70%` | `12` \| `63.64%` \| `+23.50%` |
+| `30M->10M`: **`follow_receiving_drop`** | Zeus -> Zeus (`N=25`) | `25`/`24` \| **`60.42%`** \| **`+21.28%`** \| `1.8724` | — | — |
+| `30M->10M`: `follow_receiving_drop` | 1xBet -> 1xBet (`N=19`) | `19`/`18` \| `61.11%` \| `+15.96%` \| `1.7706` | — | — |
+| `1H->10M`: *Line Shift CF* (`N=11`) | Before `L_ref` -> After `L_10m` | `11`/`11`: `59.09%` \| `+12.56%` -> `11`/`10`: **`60.00%` \| `+19.91%`** | — | — |
+
+#### B. Live Standalone pada Zeus (`N = 126` laga identik Zeus vs 1xBet)
+- **Pola Intra-Live `drop_vs_rise` (Skor Sama):**
+  - `intra_live_same_score_follow_rise_gt_drop`: Zeus (`N=62`, `dec=57`) **`61.40% EffWR | +11.11% ROI` (`+6.89u`)** [`<=+0.50`: `54.84% | +6.19%` (`n=36`); `>=+0.75`: `69.23% | +17.92%` (`n=26`)], hampir identik dengan 1xBet (`N=264`, `dec=247`: **`61.74% EffWR | +8.38% ROI`**).
+  - `intra_live_same_score_fade_drop`: tetap merugi di kedua bandar pada `<= +0.50` (`-16.14%` di Zeus `n=223`, `-20.01%` di 1xBet `n=511`).
+  - `trailing_side_pooled`: Zeus (`N=78`, `dec=70`) `52.86% | +5.06% ROI` vs 1xBet (`N=152`, `dec=139`) `55.40% | +9.98% ROI`.
+- **22 Strategi Live Master v1 & Anti-Signals (`N = 126` laga):**
+  - `ANTI_L1` (*Follow Leading at `G1_INSTANT` m>=16*): merugi konsisten di Zeus (`N=9`, `44.44% | -15.08%`) maupun 1xBet (`N=45`, `36.90% | -22.63%`).
+  - `LIVE_S01` (`N=9` Zeus vs `45` 1xBet): `55.56% | +6.41%` (Zeus) / **`+9.58%`** (Zeus->1xBet `Odds 2.0086`) vs `57.14% | +14.44%` (1xBet).
+  - `LIVE_S10` (`N=9`): `56.25% | +21.31%` (Zeus) vs `50.00% | +6.98%` (`N=10` 1xBet).
+  - `LIVE_S09` (`N=9`): `55.56% | +11.83%` (Zeus) vs `50.00% | -5.60%` (`N=10` 1xBet).
+  - **Alasan Struktural Strategi `tier_5_7` & `GOAL_1_INSTANT` Masih `N=0..1` di Zeus:** Margin Live Zeus rata-rata **`3.99%`** *(masuk `ultra_tight < 5%`)* sehingga aturan berbasis tier margin 1xBet (`LIVE_S02`, `LIVE_M07`, `LIVE_M02/M03`) tidak terpemicu langsung di margin Zeus tanpa penyesuaian ambang margin.
+
+---
+
+### 15.2 Bagian 2A: Diagnostik Ilmiah Cross-Bookmaker (Pembuktian Hipotesis Volatilitas, Lead-Lag, Overreaction, & Sharpness)
+
+| Metrik Diagnostik | **Pre-Match** (`278` pairs / `221` seg / `58` rantai) | **Live** (`492` pairs / `357` seg / `45` rantai bersih) | Interpretasi Eksperimental |
+| :--- | :---: | :---: | :--- |
+| **Rata-rata Overround Margin** | Zeus **`3.85%`** vs 1xBet **`8.10%`** (`-4.25pp`) | Zeus **`3.99%`** vs 1xBet **`5.37%`** (`-1.38pp`) | Zeus secara struktural jauh lebih murah (`82.1%` Home & `90.6%` Away lebih tinggi di Pre-Match) |
+| **Price Shopping (Best-of-Two Margin)** | **`3.40%`** (`6` *negative-hold arb*) | **`3.58%`** (`6` *negative-hold arb*) | Memilih harga tertinggi antara keduanya memotong *vig* drastis |
+| **Brier Score (`All Same-Line`)** | Z `0.24850` vs 1X **`0.24792`** | Z `0.25026` vs 1X **`0.24989`** | Secara agregat nyaris seimbang, 1xBet sedikit lebih halus |
+| **Brier Saat `voor_diff != 0`** | Z `0.24203` vs 1X **`0.23576`** (`1X` unggul) | Z **`0.24513`** vs 1X `0.24638` (`Zeus` unggul) | **Pre-Match beda voor -> 1xBet lebih akurat; Live beda voor -> Zeus sedikit lebih tajam** |
+| **Rasio Volatilitas ($\overline{\|\Delta P_Z\|} / \overline{\|\Delta P_{1X}\|}$)** | **`1.133x`** *(puncak **`PRE_1H->30M = 2.007x`**: `0.939pp` vs `0.468pp`)* | **`1.063x`** *(`PRE10M->M10 = 1.269x`, `M1->M10 = 1.171x`, `HT->M50 = 1.294x`)* | **Terbukti:** Zeus jauh lebih responsif/volatil di jendela *lineup* (`1H->30M`) dan menit awal Live |
+| **Korelasi Lead-Lag ($\text{Corr}(\Delta P_{Z,1}, \Delta P_{1X,2})$ vs balik)** | **`+0.2767`** vs `+0.0760` (`55.6%` 1X menyusul Zeus vs `37.5%`) | `LIVE_M1->M10->M20`: **`+0.3748`** vs `+0.1986` (`66.7%` 1X menyusul) | **Terbukti:** 1xBet memang merespon lebih lambat setelah pergerakan awal Zeus (`1H->30M` & `M1->M10`) |
+| **Laju Overreaction (*Reversion* saat $\|\Delta P_1\| \ge 1{,}5\text{pp}$)** | Zeus **`30.8%`** (`4/13`) vs 1xBet `14.3%` (`1/7`) | Zeus **`25.0%`** (*`M10->M20->M50`: **`40.0%`** `4/10`*) vs 1xBet `20.7%` (`22.2%`) | **Terbukti juga:** Saat Zeus bergerak terlalu ekstrem, Zeus memantul balik ~2x lebih sering daripada 1xBet |
+
+---
+
+### 15.3 Bagian 2B: Hasil Model Cross-Bookmaker Baru (Dipisah **Pre-Match** vs **Live** + Split 2 Rezim)
+
+*(Setiap baris melaporkan **`Dedup 1-bet/match` (`exec_1xbet`)** dan **`exec_zeus`** serta pecahan `<= +0.50` vs `>= +0.75` pada `exec_1xbet`.)*
+
+#### 1. Model Cross-Bookmaker **PRE-MATCH** (`120` laga unik / `278` checkpoint / `161` segmen)
+
+| Nama Sinyal Cross-Bookmaker (Pre-Match) | **Dedup `exec_1xbet` ALL** (`N`/`d` \| EffWR \| ROI \| 95% CI) | **`<= +0.50`** (`N`/`d` \| EffWR \| ROI) | **`>= +0.75`** (`N`/`d` \| EffWR \| ROI) | **Dedup `exec_zeus` ALL** (`N`/`d` \| EffWR \| ROI) |
+| :--- | :---: | :---: | :---: | :---: |
+| **`CB_LINE_FADE_ZEUS`** (`voor_diff != 0`) | `27`/`25` \| **`56.00%`** \| **`+11.27%`** `[37.1, 73.3]` | `20`/`18` \| `55.56%` \| `+10.17%` | `7`/`7` \| `57.14%` \| `+14.43%` | `27`/`26` \| **`61.54%`** \| **`+17.90%`** *(Pooled: `64.1%` / `+27.27%`)* |
+| `CB_LINE_FOLLOW_ZEUS` (`voor_diff != 0`) | `27`/`25` \| `38.00%` \| `-25.30%` | `22`/`21` \| `26.19%` \| `-44.86%` | `5`/`4` \| `100%` \| `+60.74%` | `27`/`26` \| `28.85%` \| `-29.72%` |
+| **`CB_PROB_FOLLOW_ZEUS_SAMELINE_GE15PP`** *(voor sama, $\|\Delta P\| \ge 1.5\text{pp}$)* | `51`/`49` \| **`57.14%`** \| **`+8.90%`** (`+4.54u`) `[43.3, 70.0]` | `40`/`38` \| `52.63%` \| `+3.72%` | `11`/`11` \| **`72.73%`** \| `+27.75%` | `51`/`49` \| **`57.14%`** \| **`+9.14%`** |
+| `CB_PROB_FADE_ZEUS_SAMELINE_GE15PP` | `51`/`49` \| `34.69%` \| `-25.48%` (`-12.99u`) | `34`/`33` \| `30.30%` \| `-32.03%` | `17`/`16` \| `43.75%` \| `-12.36%` | `51`/`49` \| `34.69%` \| `-20.13%` |
+| `CB_PROB_FOLLOW_ZEUS_SAMELINE_GE20PP` | `33`/`31` \| **`56.45%`** \| **`+9.74%`** | `28`/`26` \| `51.92%` \| `+3.53%` | `5`/`5` \| `80.00%` \| `+44.50%` | `33`/`31` \| `56.45%` \| `+8.89%` |
+| **`CB_MOVE_ZEUS_LEADS_FOLLOW_GE10PP`** | `31`/`31` \| `51.61%` \| `+2.94%` | `25`/`25` \| `48.00%` \| `-2.02%` | `6`/`6` \| `66.67%` \| `+23.60%` | `31`/`31` \| `51.61%` \| `+5.06%` |
+| **`CB_MOVE_ZEUS_LEADS_FOLLOW_GE20PP`** | `16`/`16` \| **`56.25%`** \| **`+19.55%`** | `12`/`12` \| **`58.33%`** \| **`+27.35%`** | `4`/`4` \| `50.00%` \| `-3.85%` | `16`/`16` \| `56.25%` \| `+20.09%` |
+| `CB_MOVE_CONSENSUS_STEAM_GE10PP` | `30`/`29` \| `51.72%` \| `+3.02%` | — | — | `30`/`29` \| `51.72%` \| `+6.84%` |
+
+*(Pecahan Pre-Match berdasarkan `tournament_size` pada `|ΔP| >= 1.5pp`: `Medium` [`N=36`: `FOLLOW 52.86% / +1.75%` vs `FADE 38.57% / -16.58%`], `Small` [`N=55`: `FOLLOW 44.34% / -6.02%` vs `FADE 42.45% / -10.60%`]. Khusus jendela `1H->10M` `zeus_leads >= 1.0pp` [`N=14`], `FOLLOW` hanya `35.71%` vs `FADE 57.14% / +13.59%` akibat overreaction di ujung penutupan.)*
+
+#### 2. Model Cross-Bookmaker **LIVE** (`126` laga unik / `492` checkpoint / `357` segmen skor tetap)
+
+| Nama Sinyal Cross-Bookmaker (Live) | **Dedup `exec_1xbet` ALL** (`N`/`d` \| EffWR \| ROI \| 95% CI) | **`<= +0.50`** (`N`/`d` \| EffWR \| ROI) | **`>= +0.75`** (`N`/`d` \| EffWR \| ROI) | **Pooled `exec_1xbet` ALL** \| **Dedup `exec_zeus` ALL** |
+| :--- | :---: | :---: | :---: | :---: |
+| `CB_LINE_FOLLOW_ZEUS` (`voor_diff != 0`) | `51`/`45` \| `50.00%` \| `-1.80%` `[36.0, 64.0]` | `34`/`29` \| `39.66%` \| `-15.34%` | `17`/`16` \| **`68.75%`** \| `+25.28%` | Pool `1X`: `50.0%` (`-2.97%`) \| Dedup `Z`: `42.39%` (`-4.85%`) |
+| `CB_LINE_FADE_ZEUS` (`voor_diff != 0`) | `51`/`45` \| `41.11%` \| `-6.92%` | `40`/`35` \| `38.57%` \| `-11.88%` | `11`/`10` \| `50.00%` \| `+11.15%` | Pool `1X`: `42.19%` (`-6.32%`) \| Dedup `Z`: `50.00%` (`-2.73%`) |
+| **`CB_PROB_FADE_ZEUS_GE10PP`** *(statis)* | `117`/`103` \| **`54.85%`** \| **`+8.19%`** `[45.2, 64.1]` | `96`/`83` \| **`52.41%`** \| **`+5.38%`** | `21`/`20` \| **`65.00%`** \| `+21.04%` | Pool `1X`: `45.57%` (`-6.09%`) \| Dedup `Z`: **`54.85%` (`+13.57%`)** |
+| `CB_PROB_FOLLOW_ZEUS_GE10PP` *(statis)* | `117`/`103` \| `39.32%` \| `-17.33%` | `83`/`69` \| `33.33%` \| `-25.60%` | `34`/`34` \| `51.47%` \| `+2.84%` | Pool `1X`: `46.89%` (`-2.57%`) \| Dedup `Z`: `39.32%` (`-19.59%`) |
+| **`CB_MOVE_ZEUS_LEADS_FOLLOW_GE10PP`** *(dinamis)* | `55`/`52` \| **`50.96%`** \| **`+9.59%`** (`+5.28u`) | `34`/`31` \| `43.55%` \| `+0.68%` | `21`/`21` \| **`61.90%`** \| `+24.01%` | **Pool `1X`: `57.98%` (`+20.48%` ROI, `N=99`)** \| Dedup `Z`: `50.96%` (`+8.47%`) |
+| `CB_MOVE_ZEUS_OVERREACT_FADE_GE10PP` *(dinamis)* | `55`/`52` \| `34.62%` \| `-17.31%` (`-9.52u`) | `52`/`49` \| `30.61%` \| `-23.28%` | `3`/`3` \| `100%` \| `+86.17%` | Pool `1X`: `30.32%` (`-27.83%` ROI) \| Dedup `Z`: `34.62%` (`-15.08%`) |
+| **`CB_MOVE_ZEUS_LEADS_FOLLOW_GE20PP`** *(dinamis)* | `32`/`30` \| **`53.33%`** \| **`+10.60%`** (`+3.39u`) | `23`/`21` \| **`50.00%`** \| **`+5.36%`** | `9`/`9` \| `61.11%` \| `+23.99%` | **Pool `1X`: `60.26%` (`+21.82%` ROI, `N=42`)** \| Dedup `Z`: `53.33%` (`+8.61%`) |
+| `CB_MOVE_CONSENSUS_STEAM_GE10PP` | `84`/`81` \| `46.91%` \| `-3.58%` | `55`/`53` \| `48.11%` \| `+2.17%` | `29`/`28` \| `44.64%` \| `-14.49%` | **Pool `1X`: `54.01%` (`+6.60%`, `N=225`)** \| Pool `Z`: `54.01%` (`+7.77%`) |
+| **`CB_LINE_SHIFT_ZEUS_FIRST_FOLLOW`** | `18`/`16` \| **`53.12%`** \| **`+3.54%`** | `11`/`9` \| `38.89%` \| `-16.70%` | `7`/`7` \| `71.43%` \| `+35.33%` | **Pool `1X`: `60.00%` (`+14.67%`, `N=27`)** \| Dedup `Z`: `53.12%` (`+3.68%`) |
+
+*(Spotlight Segmen Live & Ukuran Liga: pada **`m1_to_m20` `zeus_leads >= 1.0pp`** [`N=11`]: `FOLLOW` **`63.64%` \| `+29.44% ROI`** vs `FADE` `27.27%` \| `-36.33%`; pada `pre10m_to_m10` [`N=20`]: `FOLLOW` `52.63%` \| `+8.02%` vs `FADE` `39.47%` \| `-14.16%`. Berdasarkan **`tournament_size`** pada Live `|ΔP| >= 1.5pp` pooled 1xBet: **`Big`** [`N=18`, `d=13`]: `FOLLOW` **`61.54%` \| `+19.98%`** vs `FADE` `30.77%` \| `-26.25%`; **`Medium`** [`N=54`, `d=49`]: `FOLLOW` **`51.02%` \| `+10.67%`** vs `FADE` `38.78%` \| `-13.11%`; **`Small`** [`N=148`, `d=134`]: keduanya negatif [`44.78%` vs `47.01%`].)*
+
+
+---
+
+## 16. Model & Pemetaan Rentang Perbedaan Odds (Patokan 1xBet: $\Delta O_H$, $\Delta O_A$, & Spread $S_{HA}$) (`quant-modeler`)
+
+*(Seluruh angka dihitung via Python di terminal oleh `scratch/sim_odds_diff_patterns_v1.py` [`0.7s`] terhadap `pipeline_state/dataset_crossbook_odds_diff_v1.json` [`141` laga *finished external_api*, `262` baris *1xBet main* Pre-Match / `113` laga unik, `505` baris Live / `129` laga unik, total `767` baris gabungan], disimpan lengkap ke `pipeline_state/quant_odds_diff_patterns_v1_results.json`.)*
+
+---
+
+### 16.1 Catatan Penting Baseline Dataset (`Bias Home vs Away` pada Batch 141 Laga)
+
+Sebelum menyimpulkan kemenangan **Home** vs **Away** di kuadran mana pun, wajib dicatat **baseline keseluruhan dataset** saat ini:
+- **Pre-Match `1x_main` Dedup (`113` laga, `dec=104`):** **`Home = 37.02%`** (`-23.22%` ROI 1X) vs **`Away = 57.21%`** (`+10.07%` ROI 1X).
+- **Pre-Match `1x_main` Pooled (`262` baris, `dec=245`):** **`Home = 37.55%`** vs **`Away = 55.51%`**.
+- **Live `1x_main` Pooled (`505` baris, `dec=452`):** **`Home = 39.82%`** vs **`Away = 51.66%`**.
+- **Gabungan Keseluruhan Laga `PM + Live` (`767` baris, `dec=697`):** **`Home = 39.02%`** vs **`Away = 53.01%`** (`Dedup 141 laga`: `Home = 38.55%` vs `Away = 56.11%`).
+
+*Implikasi Metodologis:* Karena `Away` memang menang `53–57%` secara alami pada 141 laga ini, evaluasi valid wajib melihat **2 hal sekaligus**: (1) **`Excess Lift` terhadap baseline Home/Away masing-masing**, dan (2) **Uji Arah Simetris (`lower_diff_side` vs `higher_diff_side`)** yang netral terhadap bias kandang/tandang!
+
+---
+
+### 16.2 Jawaban Langsung Dua Contoh Kasus Pengguna
+
+1. **Contoh 1 — Pola `-7` vs `+2` (1xBet `1.87/1.80` vs Zeus `1.80/1.82` -> $\Delta O_H < 0, \Delta O_A > 0$, `Q1_NEG_POS`, $S_{HA} \le -5$):**
+   - Kasus persis di mana $\Delta O_H \le -5$ dan $\Delta O_A \ge 0$ masih sangat jarang di Pre-Match (`1` laga dedup / `5` baris *pooled* karena margin Pre-Match Zeus jauh lebih rendah sehingga 80% baris bertanda `+ / +`).
+   - Pada keluarga besar **`Q1_NEG_POS` ($\Delta O_H < 0, \Delta O_A > 0$)**:
+     - **Pre-Match Dedup (`N=9/8`):** `Home = 43.75%` (`-8.13%` 1X) vs **`Away = 50.00%`** (`-1.84%` 1X / `+3.73%` Zeus).
+     - **Pre-Match Pooled (`N=33/30`):** `Home = 33.33%` (`-24.06%`) vs **`Away = 56.67%` (`+16.58%` 1X / `+22.10%` Z)**.
+     - **Live Pooled (`N=171/147`):** `Home = 39.46%` (`-14.28%`) vs **`Away = 52.04%` (`+7.08%` 1X / `+10.52%` Z)**.
+     - **Gabungan PM+Live Pooled (`N=204/177`):** `Home = 38.42%` (`-15.87%`) vs **`Away = 52.82%` (`+8.62%` 1X / `+12.39%` Z)**.
+   - Pada zona spread **`m10_to_m5` ($-10 < S_{HA} \le -5$, tepat di $S_{HA} = -9$)**: **`Away` menang `64.29%` (`+23.12%` 1X)** pada PM Dedup (`n=14`), `52.86%` pada PM Pooled (`n=35`), `56.16%` pada Live Pooled (`n=73`), dan **`55.09%` (`+10.77%` 1X / `+14.88%` Z)** pada Gabungan Pooled (`n=108`). *Artinya, pola mirip `-7 / +2` **lebih condong ke Away** (sisi Zeus bayar lebih tinggi), bukan Home.*
+
+2. **Contoh 2 — Pola `+5` vs `+3` ($\Delta O_H > 0, \Delta O_A > 0, \Delta O_H > \Delta O_A \implies S_{HA} = +2$, `Q3B_BOTH_POS_H_GT_A` & `p2_to_p5`):**
+   - Dugaan Anda bahwa di kisaran **`Home +5` dan `Away +3`** peluang **`Home` naik drastis** **terkonfirmasi sebagai `Excess Lift` positif konsisten** relatif terhadap baseline Home yang sangat rendah (`37–39%`):
+     - Pada **`Q3B_BOTH_POS_H_GT_A`** (`n=32` dedup PM): `Home` melompat dari `37.02%` ke **`48.44%`** (**`+11.42pp` di atas baseline**, `ROI Zeus +2.35%`) sementara `Away` anjlok dari `57.21%` ke `46.88%`.
+     - Pada rentang ketat **`p2_to_p5` ($+2 \le S_{HA} < +5$, tepat menaungi `+5 vs +3`)**:
+       - **PM Dedup (`8/8`):** `Home = 50.00%` (`+12.98pp` *lift*; di `<= +0.50`: **`57.14%`** `n=7`) vs `Away = 50.00%`.
+       - **PM Pooled (`18/18`):** **`Home = 55.56%` (`+5.38%` 1X / `+11.63%` Z; `+18.01pp` *lift*; `<= +0.50`: `62.50%` `n=16`)** vs `Away = 41.67%`.
+       - **Live Pooled (`52/48`):** **`Home = 52.08%` (`+4.25%` 1X / `+6.56%` Z; `+12.26pp` *lift*)** vs `Away = 42.71%`.
+       - **Gabungan Keseluruhan Laga (`70/66`):** **`Home = 53.03%` (`+4.54%` 1X / `+7.87%` Z; `+14.01pp` *lift*)** vs `Away = 42.42%` (`-14.20%`).
+
+---
+
+### 16.3 Pemetaan Lengkap Pre-Match *(Utama: `1xBet Main`)*
+
+#### A. 6 Kuadran MECE (Pre-Match Deduped `N=113` & Pooled `N=262`)
+
+| Kuadran | Deskripsi ($\Delta O_H, \Delta O_A$) | **PM Dedup (`n_dec`)** Home \| Away | ROI 1X (H \| A) | **PM Pooled (`n_dec`)** Home \| Away | ROI 1X (H \| A) \| `ROI Z_Best` |
+| :--- | :--- | :---: | :---: | :---: |
+| **`Q1_NEG_POS`** | $\Delta O_H < 0, \Delta O_A > 0$ | `8`: `43.75%` \| `50.00%` (`-8.1%` \| `-1.8%`) | `30`: `33.33%` \| **`56.67%`** (`-24.1%` \| **`+16.58%`** \| Z `+22.10%`) |
+| **`Q2_POS_NEG`** | $\Delta O_H > 0, \Delta O_A < 0$ | `3`: `66.67%` \| `33.33%` (`+22.7%` \| `-30.8%`) | `15`: `36.67%` \| `50.00%` (`-18.8%` \| `+9.09%`) |
+| **`Q3A_BOTH_POS_H_LT_A`** | Keduanya $+$, $S_{HA} \le -2$ | `39`: `34.62%` \| **`60.26%`** (`-28.2%` \| **`+14.13%`**) | `80`: `40.62%` \| **`55.62%`** (`-20.1%` \| `+5.38%` \| Z `+11.69%`) |
+| **`Q3B_BOTH_POS_H_GT_A`** | Keduanya $+$, $S_{HA} \ge +2$ *(zona `+5/+3`)* | `32`: **`48.44%`** \| `46.88%` (`-4.1%` \| `-8.9%`) | `71`: `39.44%` \| `52.82%` (`-17.8%` \| `+4.13%`) |
+| **`Q3C_BOTH_POS_NEAR_EQ`** | Keduanya $+$, $|S_{HA}| < 2$ | `22`: `18.18%` \| **`72.73%`** (`-50.8%` \| **`+37.29%`**) | `47`: `34.04%` \| **`58.51%`** (`-25.9%` \| **`+12.58%`** \| Z `+16.91%`) |
+| **`Q4_BOTH_NEG`** | Keduanya $\le 0$ | `0` | `2`: `0.00%` \| `100.0%` |
+
+#### B. Uji Arah Simetris berdasarkan Besaran Selisih $|S_{HA}|$ (`lower_diff_side` vs `higher_diff_side`)
+
+| Rentang $|S_{HA}| = |\Delta O_H - \Delta O_A|$ | **PM Dedup (`n_dec`)** `LOWER` vs `HIGHER` (ROI 1X) | **PM Pooled (`n_dec`)** `LOWER` vs `HIGHER` (ROI 1X / Z) | Rezim `<= +0.50` \| `>= +0.75` (`HIGHER` PM Pooled) |
+| :--- | :---: | :---: | :---: |
+| **`abs_0_to_2`** ($< 2$ poin) | `20`: `30.00%` (`-32.9%`) vs **`62.50%` (`+19.20%`)** | `47`: `42.55%` vs **`51.06%`** (`+0.06%` / `+3.67%`) | `40.28%` (`n=36`) \| `86.36%` (`n=11`) |
+| **`abs_2_to_5`** (**`[2, 5)` poin — rentang emas**) | `22`: `36.36%` (`-26.8%`) vs **`61.36%` (`+13.92%`)** | `52`: `33.65%` vs **`62.50%` (`+19.20%` / `+24.34%`)** | **`68.92%` (`n=37`)** \| `46.67%` (`n=15`) |
+| **`abs_5_to_10`** (`[5, 10)` poin) | `30`: `43.33%` (`-14.2%`) vs `50.00%` (`-0.35%`) | `72`: **`47.22%`** (`-3.86%`) vs `43.06%` (`-9.43%`) | `37.74%` (`n=53`) \| `57.89%` (`n=19`) |
+| **`abs_ge_10`** ($\ge 10$ poin) | `30`: `40.00%` (`-17.8%`) vs **`55.00%` (`+6.05%`)** | `71`: **`47.89%`** (`-4.36%`) vs `45.77%` (`-8.08%`) | `43.88%` (`n=49`) \| `50.00%` (`n=22`) |
+
+*(Catatan Robustness: Pada `prematch_all_same_line_rows` yang menyertakan baris garis non-balanced skewed, keunggulan `abs_2_to_5` turun menjadi `50.00%` (`-3.76%`), membuktikan bahwa sinyal `+2..+4.9` poin spesifik kuat pada **garis utama balanced 1xBet (`is_1x_main`)**.)*
+
+---
+
+### 16.4 Pola Keseluruhan Laga *(Live `N=505` & Gabungan Pre-Match + Live `N=767`)*
+
+| Rentang `Spread S_HA` / `|S_HA|` | **Live Pooled (`n_dec=452`)** | **Gabungan PM+Live Pooled (`n_dec=697`)** | **Gabungan `Dedup 141 Laga` (`abs_spread`)** |
+| :--- | :---: | :---: | :---: |
+| **`m5_to_m2`** ($-5 < S_{HA} \le -2$ $\to$ **Away**) | `n=42`: **`Away 60.71%` (`+18.77%` 1X / `+21.04%` Z)** | `n=76`: **`Away 63.16%` (`+21.88%` 1X / `+25.13%` Z)** | *(termasuk `abs_2_to_5`)* |
+| **`p2_to_p5`** ($+2 \le S_{HA} < +5$ $\to$ **Home**) | `n=48`: **`Home 52.08%` (`+4.25%` 1X / `+6.56%` Z)** | `n=66`: **`Home 53.03%` (`+4.54%` 1X / `+7.87%` Z)** | *(+14.01pp lift vs base Home)* |
+| **`m10_to_m5`** ($-10 < S_{HA} \le -5$ $\to$ **Away**) | `n=73`: **`Away 56.16%` (`+13.18%` 1X / `+16.33%` Z)** | `n=108`: **`Away 55.09%` (`+10.77%` 1X / `+14.88%` Z)** | — |
+| **`p5_to_p10`** ($+5 \le S_{HA} < +10$ $\to$ **Away!**) | `n=72`: `Home 28.47%` \| **`Away 59.03%` (`+22.74%`)** | `n=109`: `Home 30.28%` \| **`Away 57.34%` (`+18.60%`)** | — |
+| **`abs_2_to_5`** ($2 \le \|S_{HA}\| < 5$, ambil **`HIGHER`**) | `n=90`: **`56.11%` (`+11.29%` 1X / `+13.59%` Z)** | `n=142`: **`58.45%` (`+14.05%` 1X / `+17.33%` Z)** *(CI `[50.23, 66.23]`, **`p=0.044`**)* | `n=33`: **`62.12%` (`+16.93%`)** |
+| **`abs_5_to_10`** ($5 \le \|S_{HA}\| < 10$, `HIGHER` kolaps) | `n=145`: `LOWER 47.24%` \| `HIGHER 42.41%` | `n=217`: `LOWER 47.24%` \| `HIGHER 42.63%` | — |
+
+### 16.5 Kesimpulan Pemetaan Rentang Odds & Mandat Tahap 3 (`backtester-qa`)
+- **Rentang Terkuat Saat Ini (Simetris, Lintas Fase, & Terdukung LCB95 > 50% secara Pooled):**
+  1. **`2 <= |S_HA| < 5` (`abs_2_to_5`) pada Garis `1xBet Main` — Ambil Sisi `HIGHER` ($\Delta O$ lebih tinggi):**
+     - Mengkonfirmasi intuisi contoh `+5 vs +3`: **`Home`** pada `+2 <= S_HA < +5` mendapat *excess lift* **`+12.3pp` hingga `+18.0pp` di atas baseline Home** (`55.56%` PM Pooled / `53.03%` Combined), sementara **`Away`** pada `-5 < S_HA <= -2` mencapai **`66.18%` PM Pooled / `63.16%` Combined (`+21.88%` ROI)**. Total **Combined Pooled (`n=142`) = `58.45%` (`+14.05%` 1X / `+17.33%` Z, `<=+0.50: 59.90%` `n=96`, `p=0.044`)**; **PM Dedup (`n=22`) = `61.36%` (`+13.92%`)**.
+  2. **Peringatan Batas Atas (`|S_HA| >= 5`, terutama `[5, 10)`):** Saat selisih melewati `>= 5` poin (seperti `p5_to_p10` atau contoh `-7/+2` di `Q1_NEG_POS`), efektivitas sisi `HIGHER` memudar (`42.63%` Combined Pooled), dan di sisi `Away` lebih dominan (`55.09%`–`57.34%`) baik pada `m10_to_m5` maupun `p5_to_p10`.
+- **Mandat QA Tahap 3:** Verifikasi seluruh invarian MECE kuadran/rentang/grid, konservasi half-win/half-lose AH (`eff_wins_H + eff_wins_A + 0.5*(hw+hl) == n_decided`), re-settlement independen dari `dataset_crossbook_odds_diff_v1.json`, dan beri `STATUS: LOLOS` di `03_validasi_qa.md` §16 sebelum Stage 4 (`python-programmer`).
