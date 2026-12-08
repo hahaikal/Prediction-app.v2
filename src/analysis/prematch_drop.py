@@ -8488,6 +8488,334 @@ def format_fine_and_symmetry_report(
     return "\n".join(lines)
 
 
+# =============================================================================
+# 2-Regime Handicap Stratification (`<= +0.50` vs `>= +0.75`) &
+# Pre-Match Line-Shift Counterfactual (`L_ref` vs `pre_10m_main_line`)
+# =============================================================================
+
+HANDICAP_REGIME_LE_PLUS050: str = "le_plus_050"
+HANDICAP_REGIME_GE_PLUS075: str = "ge_plus_075"
+HANDICAP_REGIME_BOUNDARY_LE: float = 0.50
+HANDICAP_REGIME_BOUNDARY_GE: float = 0.75
+
+
+def classify_picked_handicap_regime(picked_line: float) -> str:
+    """
+    Classify a picked-team Asian Handicap line into one of two MECE regimes:
+      - `le_plus_050`: `picked_line <= +0.50 + EPSILON` (giving handicap, DNB, +0.25, +0.50)
+      - `ge_plus_075`: `picked_line > +0.50 + EPSILON` (+0.75, +1.00, +1.25, ...)
+    """
+    if isinstance(picked_line, bool) or picked_line is None:
+        raise ValueError(f"picked_line must be a finite float, got {picked_line!r}")
+    val = float(picked_line)
+    if not math.isfinite(val):
+        raise ValueError(f"picked_line must be finite, got {picked_line!r}")
+    if val <= HANDICAP_REGIME_BOUNDARY_LE + EPSILON:
+        return HANDICAP_REGIME_LE_PLUS050
+    return HANDICAP_REGIME_GE_PLUS075
+
+
+def classify_picked_handicap_sub_bucket(picked_line: float) -> str:
+    """Split picked-team Asian Handicap line into `le_plus_050`, `eq_plus_075`, or `ge_plus_100`."""
+    if classify_picked_handicap_regime(picked_line) == HANDICAP_REGIME_LE_PLUS050:
+        return HANDICAP_REGIME_LE_PLUS050
+    if abs(float(picked_line) - HANDICAP_REGIME_BOUNDARY_GE) <= EPSILON:
+        return "eq_plus_075"
+    return "ge_plus_100"
+
+
+def _resolve_picked_line_from_bet(bet: Mapping[str, Any], line_key: str) -> float:
+    """Resolve signed picked-team handicap from an explicit `line_key` or `(line, side)` pair."""
+    if bet.get(line_key) is not None:
+        return round(float(bet[line_key]), 2)
+    raw_home = bet.get("line", bet.get("ref_handicap_line", bet.get("line_at_trigger")))
+    side = str(bet.get("side", bet.get("predicted_side", ""))).lower().strip()
+    if raw_home is None or side not in ("home", "away"):
+        raise ValueError(f"Cannot resolve picked_line from bet missing {line_key!r} or (line, side)")
+    val = float(raw_home) if side == "home" else -float(raw_home)
+    return round(val, 2)
+
+
+def _summarize_prematch_bet_slice(bets: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Compute zero-division-safe summary metrics over pre-settled bet dictionaries."""
+    n_total = len(bets)
+    counts = Counter(str(b["outcome"]) for b in bets)
+    w = counts["win"]
+    hw = counts["half_win"]
+    p = counts["push"]
+    hl = counts["half_lose"]
+    l = counts["lose"]
+    n_non_push = w + hw + hl + l
+    eff_wins = float(w) + 0.5 * float(hw)
+
+    if n_total == 0:
+        return {
+            "n_total": 0,
+            "n_non_push": 0,
+            "win": 0,
+            "half_win": 0,
+            "push": 0,
+            "half_lose": 0,
+            "lose": 0,
+            "effective_wins": 0.0,
+            "effective_win_rate_pct": None,
+            "effective_win_rate_ci95_pct": [None, None],
+            "flat_stake_profit_units": 0.0,
+            "roi_yield_pct": None,
+            "avg_odds": None,
+            "brier_score_decided": None,
+        }
+
+    profit = sum(float(b["pnl"]) for b in bets)
+    odds_vals = [float(b.get("odds", b.get("odds_10m", 0.0))) for b in bets]
+    valid_odds = [o for o in odds_vals if o > 1.0]
+    avg_odds = round(sum(valid_odds) / len(valid_odds), 4) if valid_odds else None
+
+    dec_wt = 0.0
+    dec_err = 0.0
+    for b in bets:
+        prob = b.get("prob_novig", b.get("prob_10m"))
+        if prob is None:
+            continue
+        wt, tgt = DECIDED_AH_WEIGHT_AND_TARGET[str(b["outcome"])]
+        if wt > 0.0:
+            dec_wt += wt
+            dec_err += wt * ((float(prob) - tgt) ** 2)
+    brier_dec = round(dec_err / dec_wt, 4) if dec_wt > 0.0 else None
+
+    if n_non_push > 0:
+        eff_wr = round((eff_wins / n_non_push) * 100.0, 2)
+        eff_ci = list(wilson_ci_95(eff_wins, n_non_push))
+    else:
+        eff_wr = None
+        eff_ci = [None, None]
+
+    return {
+        "n_total": n_total,
+        "n_non_push": n_non_push,
+        "win": w,
+        "half_win": hw,
+        "push": p,
+        "half_lose": hl,
+        "lose": l,
+        "effective_wins": round(eff_wins, 2),
+        "effective_win_rate_pct": eff_wr,
+        "effective_win_rate_ci95_pct": eff_ci,
+        "flat_stake_profit_units": round(profit, 4),
+        "roi_yield_pct": round((profit / n_total) * 100.0, 2),
+        "avg_odds": avg_odds,
+        "brier_score_decided": brier_dec,
+    }
+
+
+def split_bets_by_handicap_regime(
+    bets: Sequence[Mapping[str, Any]],
+    *,
+    line_key: str = "picked_line",
+) -> Dict[str, Any]:
+    """
+    Partition a collection of settled bets into two MECE picked-team handicap regimes
+    (`le_plus_050` for `<= +0.50` vs `ge_plus_075` for `>= +0.75`), plus `+0.75` vs
+    `>= +1.00` diagnostic sub-buckets and a two-proportion Z-test comparing regimes.
+    """
+    le050: List[Mapping[str, Any]] = []
+    ge075: List[Mapping[str, Any]] = []
+    eq075: List[Mapping[str, Any]] = []
+    ge100: List[Mapping[str, Any]] = []
+
+    for bet in bets:
+        pk = _resolve_picked_line_from_bet(bet, line_key)
+        sub = classify_picked_handicap_sub_bucket(pk)
+        if sub == HANDICAP_REGIME_LE_PLUS050:
+            le050.append(bet)
+        elif sub == "eq_plus_075":
+            ge075.append(bet)
+            eq075.append(bet)
+        else:
+            ge075.append(bet)
+            ge100.append(bet)
+
+    all_s = _summarize_prematch_bet_slice(bets)
+    le_s = _summarize_prematch_bet_slice(le050)
+    ge_s = _summarize_prematch_bet_slice(ge075)
+    eq075_s = _summarize_prematch_bet_slice(eq075)
+    ge100_s = _summarize_prematch_bet_slice(ge100)
+
+    mece_ok = (
+        all_s["n_total"] == le_s["n_total"] + ge_s["n_total"]
+        and all_s["n_non_push"] == le_s["n_non_push"] + ge_s["n_non_push"]
+        and abs(all_s["flat_stake_profit_units"] - (le_s["flat_stake_profit_units"] + ge_s["flat_stake_profit_units"])) <= 1e-3
+    )
+
+    z_cmp = (
+        two_proportion_z_test(le_s["effective_wins"], le_s["n_non_push"], ge_s["effective_wins"], ge_s["n_non_push"])
+        if le_s["n_non_push"] > 0 and ge_s["n_non_push"] > 0
+        else None
+    )
+
+    return {
+        "all": all_s,
+        HANDICAP_REGIME_LE_PLUS050: le_s,
+        HANDICAP_REGIME_GE_PLUS075: ge_s,
+        "sub_buckets": {
+            "eq_plus_075": eq075_s,
+            "ge_plus_100": ge100_s,
+        },
+        "z_test_le050_vs_ge075": z_cmp,
+        "mece_invariant_ok": mece_ok,
+    }
+
+
+def _summarize_paired_shift_slice(
+    pairs: Sequence[Tuple[Dict[str, Any], Dict[str, Any], str, str]],
+) -> Dict[str, Any]:
+    """Summarize paired before-shift (`L_ref`) vs after-shift (`pre_10m_main_line`) bets."""
+    bef = _summarize_prematch_bet_slice([p[0] for p in pairs])
+    aft = _summarize_prematch_bet_slice([p[1] for p in pairs])
+    n_p = len(pairs)
+    eff_delta = (
+        round(aft["effective_win_rate_pct"] - bef["effective_win_rate_pct"], 2)
+        if aft["effective_win_rate_pct"] is not None and bef["effective_win_rate_pct"] is not None
+        else None
+    )
+    roi_delta = (
+        round(aft["roi_yield_pct"] - bef["roi_yield_pct"], 2)
+        if aft["roi_yield_pct"] is not None and bef["roi_yield_pct"] is not None
+        else None
+    )
+    avg_odds_delta = (
+        round(aft["avg_odds"] - bef["avg_odds"], 4)
+        if aft["avg_odds"] is not None and bef["avg_odds"] is not None
+        else None
+    )
+    return {
+        "n_shifted_bets": n_p,
+        "before_shift_ref_line": bef,
+        "after_shift_pre10m_main_line": aft,
+        "delta_after_minus_before": {
+            "effective_win_rate_pp": eff_delta,
+            "roi_yield_pp": roi_delta,
+            "flat_stake_profit_units": round(aft["flat_stake_profit_units"] - bef["flat_stake_profit_units"], 4),
+            "avg_odds": avg_odds_delta,
+        },
+    }
+
+
+def evaluate_line_shift_execution_counterfactual(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    side_resolver: SideResolver = _resolve_dropped_or_novig_side,
+    fade: bool = False,
+    slippage_odds: float = 0.0,
+    use_m50_score: bool = False,
+) -> Dict[str, Any]:
+    """
+    Zero-leakage paired counterfactual comparing execution on `ref_handicap_line`
+    (before main-line shift) versus `pre_10m_main_line` (balanced line at `PRE_10M`)
+    for comparable Pre-Match records where `abs(pre_10m_main_line - ref_handicap_line) > EPSILON`.
+    """
+    if slippage_odds < -EPSILON or not math.isfinite(float(slippage_odds)):
+        raise ValueError(f"slippage_odds must be non-negative and finite, got {slippage_odds!r}")
+
+    pairs: List[Tuple[Dict[str, Any], Dict[str, Any], str, str]] = []
+    skipped_missing_10m_row = 0
+
+    for rec in records:
+        is_c = rec.get("is_comparable_3pt")
+        if is_c is None:
+            is_c = rec.get("is_comparable_apple_to_apple")
+        ref_raw = rec.get("ref_handicap_line")
+        l10_raw = rec.get("pre_10m_main_line")
+        win10 = rec.get("pre_10m_window")
+        if not is_c or ref_raw is None or l10_raw is None or not isinstance(win10, Sequence):
+            continue
+
+        l_ref = round(float(ref_raw), 2)
+        l_10m = round(float(l10_raw), 2)
+        if abs(l_10m - l_ref) <= EPSILON:
+            continue
+
+        raw_side = side_resolver(rec)
+        if raw_side not in ("home", "away"):
+            continue
+        bet_side = _opposite_side(raw_side) if fade else raw_side
+        if bet_side not in ("home", "away"):
+            continue
+
+        row_10m = next(
+            (r for r in win10 if bool(r.get("is_main_balanced")) and abs(float(r["handicap_line"]) - l_10m) <= EPSILON),
+            None,
+        ) or next((r for r in win10 if abs(float(r["handicap_line"]) - l_10m) <= EPSILON), None)
+        if row_10m is None:
+            skipped_missing_10m_row += 1
+            continue
+
+        sh = rec.get("tracking_last_score_home" if use_m50_score else "final_score_home")
+        sa = rec.get("tracking_last_score_away" if use_m50_score else "final_score_away")
+        if sh is None or sa is None:
+            continue
+
+        raw_odds_bef = rec.get(f"odds_{bet_side}_10m")
+        raw_odds_aft = row_10m.get(f"odds_{bet_side}")
+        if raw_odds_bef is None or raw_odds_aft is None:
+            continue
+        odds_bef = max(1.01, float(raw_odds_bef) - float(slippage_odds)) if slippage_odds > 0 else float(raw_odds_bef)
+        odds_aft = max(1.01, float(raw_odds_aft) - float(slippage_odds)) if slippage_odds > 0 else float(raw_odds_aft)
+
+        prob_bef = rec.get(f"prob_{bet_side}_novig_10m")
+        ph_aft = row_10m.get("prob_home_novig")
+        prob_aft = (
+            (float(ph_aft) if bet_side == "home" else (1.0 - float(ph_aft)))
+            if ph_aft is not None
+            else None
+        )
+
+        out_bef = settle_asian_handicap_outcome(bet_side, l_ref, int(sh), int(sa))
+        out_aft = settle_asian_handicap_outcome(bet_side, l_10m, int(sh), int(sa))
+        pnl_bef = compute_flat_stake_pnl(out_bef, odds_bef)
+        pnl_aft = compute_flat_stake_pnl(out_aft, odds_aft)
+
+        pk_bef = round(l_ref if bet_side == "home" else -l_ref, 2)
+        pk_aft = round(l_10m if bet_side == "home" else -l_10m, 2)
+        shift_dir = "toward_picked" if (pk_aft - pk_bef) < -EPSILON else "against_picked"
+        before_regime = classify_picked_handicap_regime(pk_bef)
+
+        pairs.append(
+            (
+                {
+                    "outcome": out_bef,
+                    "pnl": pnl_bef,
+                    "odds": odds_bef,
+                    "prob_novig": prob_bef,
+                    "picked_line": pk_bef,
+                },
+                {
+                    "outcome": out_aft,
+                    "pnl": pnl_aft,
+                    "odds": odds_aft,
+                    "prob_novig": prob_aft,
+                    "picked_line": pk_aft,
+                },
+                shift_dir,
+                before_regime,
+            )
+        )
+
+    return {
+        "slippage_odds": float(slippage_odds),
+        "skipped_missing_10m_row": skipped_missing_10m_row,
+        "overall": _summarize_paired_shift_slice(pairs),
+        "by_shift_direction": {
+            d: _summarize_paired_shift_slice([p for p in pairs if p[2] == d])
+            for d in ("toward_picked", "against_picked")
+        },
+        "by_before_regime": {
+            rg: _summarize_paired_shift_slice([p for p in pairs if p[3] == rg])
+            for rg in (HANDICAP_REGIME_LE_PLUS050, HANDICAP_REGIME_GE_PLUS075)
+        },
+    }
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python3 -m src.analysis.prematch_drop",

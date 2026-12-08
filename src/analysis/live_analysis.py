@@ -66,12 +66,15 @@ from src.analysis.prematch_drop import (
     DAY_TYPE_WEEKEND,
     DECIDED_AH_WEIGHT_AND_TARGET,
     EPSILON,
+    HANDICAP_REGIME_GE_PLUS075,
+    HANDICAP_REGIME_LE_PLUS050,
     ISO_MARGIN_DENOM_MIN,
     WIB_TZ,
     Z_95,
     _parse_iso_datetime,
     classify_day_type_wib,
     classify_drop_rise_pattern,
+    classify_picked_handicap_sub_bucket,
     compute_drop_vs_rise,
     compute_flat_stake_pnl,
     compute_novig_and_margin,
@@ -1341,6 +1344,71 @@ def evaluate_live_bets_across_splits(
     if include_pure_post_v3_oos:
         out["pure_post_v3_oos"] = evaluate_live_bets(pure_bets, include_concentration=True)
     return out
+
+
+def evaluate_live_bets_by_handicap_regime(
+    bets: Sequence[Mapping[str, Any]],
+    *,
+    include_concentration: bool = False,
+) -> Dict[str, Any]:
+    """
+    Partition settled live bets into two MECE picked-team handicap regimes
+    (`le_plus_050` for `<= +0.50` vs `ge_plus_075` for `>= +0.75`), plus `+0.75`
+    and `>= +1.00` diagnostic sub-buckets via `evaluate_live_bets()`.
+    """
+    le050: List[Mapping[str, Any]] = []
+    ge075: List[Mapping[str, Any]] = []
+    eq075: List[Mapping[str, Any]] = []
+    ge100: List[Mapping[str, Any]] = []
+
+    for bet in bets:
+        if bet.get("picked_line") is not None:
+            picked_line = round(float(bet["picked_line"]), 2)
+        else:
+            side = str(bet.get("side", bet.get("predicted_side", ""))).lower().strip()
+            raw_line = bet.get("line", bet.get("line_at_trigger"))
+            if raw_line is None or side not in ("home", "away"):
+                raise ValueError("Live bet must provide 'picked_line' or valid ('line', 'side')")
+            picked_line = round(float(raw_line) if side == "home" else -float(raw_line), 2)
+
+        sub = classify_picked_handicap_sub_bucket(picked_line)
+        if sub == HANDICAP_REGIME_LE_PLUS050:
+            le050.append(bet)
+        elif sub == "eq_plus_075":
+            ge075.append(bet)
+            eq075.append(bet)
+        else:
+            ge075.append(bet)
+            ge100.append(bet)
+
+    all_m = evaluate_live_bets(bets, include_concentration=include_concentration)
+    le_m = evaluate_live_bets(le050, include_concentration=include_concentration)
+    ge_m = evaluate_live_bets(ge075, include_concentration=include_concentration)
+    eq075_m = evaluate_live_bets(eq075, include_concentration=False)
+    ge100_m = evaluate_live_bets(ge100, include_concentration=False)
+
+    mece_ok = (
+        all_m["n_total"] == le_m["n_total"] + ge_m["n_total"]
+        and all_m["n_non_push"] == le_m["n_non_push"] + ge_m["n_non_push"]
+        and abs(float(all_m["profit_units"]) - (float(le_m["profit_units"]) + float(ge_m["profit_units"]))) <= 1e-3
+    )
+    z_cmp = (
+        two_proportion_z_test(le_m["eff_wins"], le_m["n_non_push"], ge_m["eff_wins"], ge_m["n_non_push"])
+        if le_m["n_non_push"] > 0 and ge_m["n_non_push"] > 0
+        else None
+    )
+
+    return {
+        "all": all_m,
+        HANDICAP_REGIME_LE_PLUS050: le_m,
+        HANDICAP_REGIME_GE_PLUS075: ge_m,
+        "sub_buckets": {
+            "eq_plus_075": eq075_m,
+            "ge_plus_100": ge100_m,
+        },
+        "z_test_le050_vs_ge075": z_cmp,
+        "mece_invariant_ok": mece_ok,
+    }
 
 
 def simulate_live_execution_slippage(

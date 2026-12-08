@@ -27,6 +27,10 @@ _PREMATCH_EXPORTS: Tuple[str, ...] = (
     "FINE_DELTA_ODDS_GRID_001",
     "FINE_NOVIG_PP_BINS",
     "FINE_PCT_DROP_BINS",
+    "HANDICAP_REGIME_BOUNDARY_GE",
+    "HANDICAP_REGIME_BOUNDARY_LE",
+    "HANDICAP_REGIME_GE_PLUS075",
+    "HANDICAP_REGIME_LE_PLUS050",
     "ISO_MARGIN_DENOM_MIN",
     "LATE_LINEUP_SUBTYPES",
     "LEAGUE_CONCENTRATION_HHI_THRESHOLD",
@@ -73,6 +77,8 @@ _PREMATCH_EXPORTS: Tuple[str, ...] = (
     "classify_drop_rise_pattern",
     "classify_main_line_shift_pattern",
     "classify_movement_group",
+    "classify_picked_handicap_regime",
+    "classify_picked_handicap_sub_bucket",
     "classify_trajectory_pattern",
     "compare_day_types_trajectories",
     "compute_drop_bins",
@@ -85,6 +91,7 @@ _PREMATCH_EXPORTS: Tuple[str, ...] = (
     "evaluate_calendar_coverage_guardrail",
     "evaluate_equal_sym_guardrail",
     "evaluate_league_concentration_guardrail",
+    "evaluate_line_shift_execution_counterfactual",
     "evaluate_market_efficiency_guardrail",
     "evaluate_normal_day_giving_away_guardrail",
     "evaluate_overfit_risk_guardrail",
@@ -102,6 +109,7 @@ _PREMATCH_EXPORTS: Tuple[str, ...] = (
     "load_trajectory_dataset_from_json",
     "load_trajectory_dataset_from_repository",
     "load_trajectory_dataset_from_supabase",
+    "split_bets_by_handicap_regime",
     "two_proportion_z_test",
     "wilson_ci_95",
 )
@@ -164,6 +172,7 @@ _LIVE_EXPORTS: Tuple[str, ...] = (
     "evaluate_live_avoidance_guardrails",
     "evaluate_live_bets",
     "evaluate_live_bets_across_splits",
+    "evaluate_live_bets_by_handicap_regime",
     "evaluate_live_portfolio",
     "evaluate_live_strategy_for_match",
     "evaluate_master_live_strategies",
@@ -183,22 +192,53 @@ _LIVE_EXPORTS: Tuple[str, ...] = (
     "simulate_live_execution_slippage",
 )
 
+_CROSSBOOK_EXPORTS: tuple[str, ...] = (
+    "CROSS_BOOK_LOW_SAMPLE_DECIDED_MIN",
+    "CROSS_BOOK_MIN_MATCH_POPULATION",
+    "CROSS_BOOK_MOVE_THRESHOLDS_PP",
+    "CROSS_BOOK_PROB_DIFF_THRESHOLDS_PP",
+    "CROSS_BOOK_SIGNAL_CLASS_EXPLORATORY",
+    "CROSS_BOOK_SIGNAL_CLASS_VALIDATED",
+    "ODDS_DIFF_ABS_SPREAD_BINS",
+    "ODDS_DIFF_GRID_EDGES",
+    "ODDS_DIFF_NEAR_EQUAL_TOL_PTS",
+    "ODDS_DIFF_QUADRANT_ORDER",
+    "ODDS_DIFF_SPREAD_BINS",
+    "adapt_zeus_snapshots_for_analysis",
+    "analyze_crossbook_live",
+    "analyze_crossbook_prematch",
+    "analyze_odds_diff_patterns",
+    "build_crossbook_checkpoint_pair",
+    "build_crossbook_movement_segment",
+    "compare_bookmaker_sharpness_brier",
+    "compute_lead_lag_and_reversion_metrics",
+    "compute_odds_diff_points_features",
+    "evaluate_crossbook_signal_both_venues",
+    "extract_anchored_odds_diff_rows",
+    "format_crossbook_terminal_report",
+    "format_odds_diff_terminal_report",
+    "load_crossbook_dataset_from_json",
+)
+
 _PREMATCH_EXPORT_SET = frozenset(_PREMATCH_EXPORTS)
 _LIVE_EXPORT_SET = frozenset(_LIVE_EXPORTS)
+_CROSSBOOK_EXPORT_SET = frozenset(_CROSSBOOK_EXPORTS)
 
-__all__ = list(_PREMATCH_EXPORTS) + list(_LIVE_EXPORTS)
+__all__ = list(_PREMATCH_EXPORTS) + list(_LIVE_EXPORTS) + list(_CROSSBOOK_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:
     """
-    Lazily re-export `prematch_drop` and `live_analysis` symbols so invoking
-    `python3 -m src.analysis.prematch_drop` or `python3 -m src.analysis.live_analysis`
-    emits no `runpy` warning.
+    Lazily re-export `prematch_drop`, `live_analysis`, and `cross_bookmaker` symbols
+    so invoking `python3 -m src.analysis.<module>` emits no `runpy` warning.
     """
     if name in _PREMATCH_EXPORT_SET:
         module = import_module("src.analysis.prematch_drop")
         return getattr(module, name)
     if name in _LIVE_EXPORT_SET:
         module = import_module("src.analysis.live_analysis")
+        return getattr(module, name)
+    if name in _CROSSBOOK_EXPORT_SET:
+        module = import_module("src.analysis.cross_bookmaker")
         return getattr(module, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
