@@ -19,7 +19,11 @@ from src.engine.state_machine import MatchTrackingState
 from src.notifications.telegram_notifier import TelegramNotifier
 from src.rules.live_alert_rules import (
     LIVE_ALERT_CHECKPOINT_G1,
+    LIVE_ALERT_CHECKPOINT_G2_INSTANT,
+    LIVE_ALERT_CHECKPOINT_G2_P10,
+    LIVE_ALERT_CHECKPOINT_HT,
     LIVE_ALERT_CHECKPOINT_M20,
+    LIVE_ALERT_CHECKPOINT_M50,
     LIVE_ALERT_EVAL_CHECKPOINTS,
     LIVE_MODE_DISABLED,
     LIVE_MODE_OPSI_D_ONLY,
@@ -36,6 +40,10 @@ from src.rules.prematch_alert_rules import (
     REQUIRED_3PT_PREMATCH_CHECKPOINTS,
     evaluate_prematch_alert_portfolio,
     persist_portfolio_evaluations_idempotent,
+)
+from src.rules.zeus_support_rules import (
+    attach_live_zeus_support,
+    attach_prematch_zeus_support,
 )
 from src.scraper.parser import (
     extract_live_score_and_minute,
@@ -578,6 +586,21 @@ class CheckpointTrackerWorker:
             merged_state["prematch_telegram_sent"] = False
             return
 
+        if portfolio.should_send_telegram and hasattr(self.repository, "list_zeus_odds_snapshots"):
+            try:
+                zeus_snaps = await asyncio.to_thread(
+                    self.repository.list_zeus_odds_snapshots,
+                    ["PRE_10M"],
+                    [const_id],
+                )
+                attach_prematch_zeus_support(portfolio, match, snapshots, zeus_snaps)
+            except Exception as zeus_exc:
+                logger.warning(
+                    "Isolated Zeus Double Support check error for const_id=%d PRE_10M: %s",
+                    const_id,
+                    redact_zeus_token(str(zeus_exc), self.config.zeus_token),
+                )
+
         # Layer-2 idempotency guard against mid-flight crash before `update_match_state`
         existing_evals: List[Dict[str, Any]] = []
         if hasattr(self.repository, "list_rule_evaluations"):
@@ -632,14 +655,22 @@ class CheckpointTrackerWorker:
         merged_state["prematch_line_at_trigger_home"] = portfolio.line_at_trigger_home
         merged_state["prematch_odds_at_trigger"] = portfolio.odds_at_trigger
         merged_state["prematch_telegram_sent"] = bool(any_tg_sent)
+        merged_state["prematch_zeus_support_confirmed"] = bool(
+            (portfolio.zeus_support or {}).get("confirmed")
+        )
+        if portfolio.zeus_support_signals:
+            merged_state["prematch_zeus_support_rules"] = [
+                s.rule_name for s in portfolio.zeus_support_signals
+            ]
         if portfolio.conflict_suppressed:
             merged_state["prematch_conflict_suppressed"] = True
 
         logger.info(
-            "Evaluated PRE_10M alerts for const_id=%d: decision=%s rules=%s telegram_sent=%s",
+            "Evaluated PRE_10M alerts for const_id=%d: decision=%s rules=%s zeus_support=%s telegram_sent=%s",
             const_id,
             portfolio.decision,
             portfolio.triggered_rules,
+            merged_state["prematch_zeus_support_confirmed"],
             any_tg_sent,
         )
 
@@ -689,14 +720,39 @@ class CheckpointTrackerWorker:
             _mark_cp_evaluated()
             return
 
-        if live_mode == LIVE_MODE_OPSI_D_ONLY and checkpoint_tag == LIVE_ALERT_CHECKPOINT_M20:
+        if live_mode == LIVE_MODE_OPSI_D_ONLY and checkpoint_tag != LIVE_ALERT_CHECKPOINT_G1:
             _mark_cp_evaluated()
             return
 
         completed_set = set(state.completed_checkpoints)
-        if PREMATCH_ALERT_TRIGGER_CHECKPOINT not in completed_set:
-            _mark_cp_evaluated()
-            return
+        if checkpoint_tag == LIVE_ALERT_CHECKPOINT_G1:
+            if PREMATCH_ALERT_TRIGGER_CHECKPOINT not in completed_set:
+                _mark_cp_evaluated()
+                return
+            snapshot_query_tags = [PREMATCH_ALERT_TRIGGER_CHECKPOINT, checkpoint_tag]
+            zeus_query_tags = [checkpoint_tag, "LIVE_M20", "LIVE_M10"]
+            zeus_from_tag: Optional[str] = None
+        elif checkpoint_tag == LIVE_ALERT_CHECKPOINT_G2_P10:
+            if LIVE_ALERT_CHECKPOINT_G2_INSTANT not in completed_set:
+                _mark_cp_evaluated()
+                return
+            snapshot_query_tags = [LIVE_ALERT_CHECKPOINT_G2_INSTANT, LIVE_ALERT_CHECKPOINT_G2_P10]
+            zeus_query_tags = [LIVE_ALERT_CHECKPOINT_G2_INSTANT, LIVE_ALERT_CHECKPOINT_G2_P10]
+            zeus_from_tag = LIVE_ALERT_CHECKPOINT_G2_INSTANT
+        elif checkpoint_tag == LIVE_ALERT_CHECKPOINT_M50:
+            if LIVE_ALERT_CHECKPOINT_HT not in completed_set:
+                _mark_cp_evaluated()
+                return
+            snapshot_query_tags = [LIVE_ALERT_CHECKPOINT_HT, LIVE_ALERT_CHECKPOINT_M50]
+            zeus_query_tags = [LIVE_ALERT_CHECKPOINT_HT, LIVE_ALERT_CHECKPOINT_M50]
+            zeus_from_tag = LIVE_ALERT_CHECKPOINT_HT
+        else:
+            if PREMATCH_ALERT_TRIGGER_CHECKPOINT not in completed_set:
+                _mark_cp_evaluated()
+                return
+            snapshot_query_tags = [PREMATCH_ALERT_TRIGGER_CHECKPOINT, checkpoint_tag]
+            zeus_query_tags = [checkpoint_tag]
+            zeus_from_tag = None
 
         valid_pm_decisions = (
             PORTFOLIO_DECISION_SINGLE_SIGNAL,
@@ -715,7 +771,7 @@ class CheckpointTrackerWorker:
         const_id = int(match["const_id"])
         snapshots = await asyncio.to_thread(
             self.repository.list_odds_snapshots,
-            [PREMATCH_ALERT_TRIGGER_CHECKPOINT, checkpoint_tag],
+            snapshot_query_tags,
             [const_id],
         )
 
@@ -753,6 +809,28 @@ class CheckpointTrackerWorker:
         if not portfolio.signals:
             _mark_cp_evaluated()
             return
+
+        if portfolio.should_send_telegram and hasattr(self.repository, "list_zeus_odds_snapshots"):
+            try:
+                zeus_snaps = await asyncio.to_thread(
+                    self.repository.list_zeus_odds_snapshots,
+                    zeus_query_tags,
+                    [const_id],
+                )
+                attach_live_zeus_support(
+                    portfolio,
+                    match,
+                    snapshots,
+                    zeus_snaps,
+                    from_tag=zeus_from_tag,
+                )
+            except Exception as zeus_exc:
+                logger.warning(
+                    "Isolated Zeus Double Support check error for const_id=%d (%s): %s",
+                    const_id,
+                    checkpoint_tag,
+                    redact_zeus_token(str(zeus_exc), self.config.zeus_token),
+                )
 
         existing_evals: List[Dict[str, Any]]
         if prefetched_evals is not None:
@@ -825,6 +903,13 @@ class CheckpointTrackerWorker:
                 live_rules.append(r_name)
         merged_state["live_alert_rules"] = live_rules
 
+        if portfolio.zeus_support_signals:
+            zeus_live_rules = list(merged_state.get("live_zeus_support_rules") or [])
+            for zs in portfolio.zeus_support_signals:
+                if zs.rule_name not in zeus_live_rules:
+                    zeus_live_rules.append(zs.rule_name)
+            merged_state["live_zeus_support_rules"] = zeus_live_rules
+
         sent_cps = list(merged_state.get("live_telegram_sent_checkpoints") or [])
         if any_tg_sent and checkpoint_tag not in sent_cps:
             sent_cps.append(checkpoint_tag)
@@ -837,13 +922,13 @@ class CheckpointTrackerWorker:
                 merged_state["live_alert_summary_m20"] = m20_sum
 
         logger.info(
-            "Evaluated LIVE alerts for const_id=%d (%s, mode=%s): decision=%s rules=%s options=%s telegram_sent=%s",
+            "Evaluated LIVE alerts for const_id=%d (%s, mode=%s): decision=%s rules=%s zeus_support=%s telegram_sent=%s",
             const_id,
             checkpoint_tag,
             live_mode,
             portfolio.decision,
             portfolio.triggered_rules,
-            portfolio.matched_options,
+            bool((portfolio.zeus_support or {}).get("confirmed")),
             any_tg_sent,
         )
 

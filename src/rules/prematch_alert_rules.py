@@ -44,8 +44,11 @@ from src.rules.base import BasePredictionRule, RuleSignal, settle_asian_handicap
 # Canonical Rule & Portfolio Constants
 # =============================================================================
 
-PREMATCH_ALERT_RULE_VERSION: str = "4.0.0"
+PREMATCH_ALERT_RULE_VERSION: str = "5.0.0-top3"
 PREMATCH_ALERT_TRIGGER_CHECKPOINT: str = "PRE_10M"
+
+ANALYSIS_MODE_SINGLE_1XBET: str = "SINGLE_1XBET"
+ANALYSIS_MODE_DOUBLE_SUPPORT_ZEUS: str = "DOUBLE_SUPPORT_1XBET_ZEUS"
 
 REQUIRED_3PT_PREMATCH_CHECKPOINTS: frozenset[str] = frozenset(
     {"PRE_5H", "PRE_1H", "PRE_10M"}
@@ -57,16 +60,16 @@ PREMATCH_SNAPSHOT_QUERY_TAGS: Tuple[str, ...] = (
     "PRE_10M",
 )
 
+RULE_NAME_V3_OVR_E6: str = "V3_OVR_E6"
 RULE_NAME_V3_OVR_E5: str = "V3_OVR_E5"
 RULE_NAME_V3_WK_E1: str = "V3_WK_E1"
 RULE_NAME_V3_WK_E2: str = "V3_WK_E2"
 RULE_NAME_SNIPER_TB02_TB01: str = "SNIPER_TB02_TB01"
 
 RULE_PRIORITY_ORDER: Tuple[str, ...] = (
-    RULE_NAME_V3_OVR_E5,
-    RULE_NAME_V3_WK_E2,
+    RULE_NAME_V3_OVR_E6,
     RULE_NAME_V3_WK_E1,
-    RULE_NAME_SNIPER_TB02_TB01,
+    RULE_NAME_V3_WK_E2,
 )
 
 PORTFOLIO_DECISION_NO_SIGNAL: str = "NO_SIGNAL"
@@ -85,8 +88,35 @@ CAUTION_SHIFT_REBOUND_WHIPSAW: str = "SHIFT_REBOUND_WHIPSAW_CAUTION"
 CAUTION_BALANCED_FLAT_VIG: str = "BALANCED_MARKET_FLAT_VIG_CAUTION"
 CAUTION_EQUAL_SYM_TRIGGER: str = "EQUAL_SYM_TRIGGER_SEGMENT"
 
-# Honest empirical reference benchmarks across ALL v1..v4 (`N = 2,593`, `02_model_matematika.md` §10.2 & §10.5)
+# Honest empirical reference benchmarks on Clean v5 (`ALL N = 2,838`, `pipeline_state/02_model_matematika.md` §17)
 HISTORICAL_RULE_BENCHMARKS: Dict[str, Dict[str, Any]] = {
+    RULE_NAME_V3_OVR_E6: {
+        "rule_name": RULE_NAME_V3_OVR_E6,
+        "alias": "V3_OVR_E6_follow_seg1_any_away_opp_rise_012_018",
+        "dataset_n_matches": 2838,
+        "n_total_all": 71,
+        "n_decided_all": 66,
+        "eff_wr_all_pct": 67.42,
+        "roi_all_pct": 20.44,
+        "profit_all_units": 14.5135,
+        "wilson_95_ci_all_pct": [55.43, 77.50],
+        "eff_wr_v1_v4_pct": 67.42,
+        "eff_wr_v1_v3_pct": 71.74,
+        "roi_v1_v4_pct": 20.44,
+        "profit_v1_v4_units": 14.5135,
+        "n_total_v1_v4": 71,
+        "n_decided_v1_v4": 66,
+        "wilson_95_ci_v1_v4_pct": [55.43, 77.50],
+        "conservative_lcb_95_pct": 55.43,
+        "le_plus_050": {"n_decided": 33, "eff_wr_pct": 59.09, "roi_pct": 8.28},
+        "ge_plus_075": {"n_decided": 33, "eff_wr_pct": 75.76, "roi_pct": 32.95},
+        "holdout_oos": {"n_decided": 43, "eff_wr_pct": 65.12, "roi_pct": 16.20},
+        "pure_post_v4_oos": {"n_decided": 38, "eff_wr_pct": 63.16, "roi_pct": 13.96},
+        "note_id": (
+            "Top-1 Pre-Match Clean v5: Away drop Seg1 (5H->1H) dgn rise lawan (0.12, 0.18] "
+            "(<=+0.50: 59.09% n=33; >=+0.75: 75.76% n=33)."
+        ),
+    },
     RULE_NAME_V3_OVR_E5: {
         "rule_name": RULE_NAME_V3_OVR_E5,
         "alias": "RULE_1_LATE_ASYM_UNDERDOG",
@@ -99,7 +129,7 @@ HISTORICAL_RULE_BENCHMARKS: Dict[str, Dict[str, Any]] = {
         "wilson_95_ci_v1_v4_pct": [56.82, 81.76],
         "conservative_lcb_95_pct": 56.82,
         "max_drawdown_v1_v4_units": 2.00,
-        "note_id": "Konsisten positif di seluruh 4 era (v1..v4).",
+        "note_id": "Legacy rule (v4 baseline).",
     },
     "V3_OVR_E5_SUPER_GT020": {
         "rule_name": RULE_NAME_V3_OVR_E5,
@@ -117,37 +147,55 @@ HISTORICAL_RULE_BENCHMARKS: Dict[str, Dict[str, Any]] = {
         "wilson_95_ci_v1_v4_pct": [61.14, 93.39],
         "conservative_lcb_95_pct": 56.82,
         "max_drawdown_v1_v4_units": 1.00,
-        "note_id": "Sub-tier Super Drop >0.20 (n=20 sub / n=48 induk V3_OVR_E5 70.83%).",
+        "note_id": "Legacy sub-tier Super Drop >0.20 (n=20 sub / n=48 induk V3_OVR_E5 70.83%).",
     },
     RULE_NAME_V3_WK_E1: {
         "rule_name": RULE_NAME_V3_WK_E1,
         "alias": "RULE_2_WK_EARLY_UNDERDOG_RIDGE",
-        "eff_wr_v1_v4_pct": 61.90,
-        "eff_wr_v1_v3_pct": 73.33,
-        "eff_wr_non_conflict_v1_v4_pct": 64.10,
-        "roi_v1_v4_pct": 9.13,
-        "roi_non_conflict_v1_v4_pct": 12.49,
-        "profit_v1_v4_units": 4.20,
-        "n_total_v1_v4": 46,
-        "n_decided_v1_v4": 42,
-        "wilson_95_ci_v1_v4_pct": [46.81, 75.00],
-        "conservative_lcb_95_pct": 46.81,
-        "max_drawdown_v1_v4_units": 5.21,
-        "note_id": "Non-konflik 64.10% EffWR (+12.49% ROI); varians OOS jangka pendek terpantau.",
+        "dataset_n_matches": 2838,
+        "n_total_all": 59,
+        "n_decided_all": 56,
+        "eff_wr_all_pct": 62.50,
+        "roi_all_pct": 9.81,
+        "profit_all_units": 5.787,
+        "wilson_95_ci_all_pct": [49.41, 73.99],
+        "eff_wr_v1_v4_pct": 62.50,
+        "eff_wr_v1_v3_pct": 76.47,
+        "roi_v1_v4_pct": 9.81,
+        "profit_v1_v4_units": 5.787,
+        "n_total_v1_v4": 59,
+        "n_decided_v1_v4": 56,
+        "wilson_95_ci_v1_v4_pct": [49.41, 73.99],
+        "conservative_lcb_95_pct": 49.41,
+        "le_plus_050": {"n_decided": 23, "eff_wr_pct": 56.52, "roi_pct": -1.18},
+        "ge_plus_075": {"n_decided": 33, "eff_wr_pct": 66.67, "roi_pct": 16.83},
+        "holdout_oos": {"n_decided": 39, "eff_wr_pct": 56.41, "roi_pct": 1.29},
+        "pure_post_v4_oos": {"n_decided": 35, "eff_wr_pct": 61.43, "roi_pct": 7.63},
+        "note_id": "Top-2 Pre-Match Clean v5: Underdog drop Seg1 [0.12, 0.18] Akhir Pekan.",
     },
     RULE_NAME_V3_WK_E2: {
         "rule_name": RULE_NAME_V3_WK_E2,
         "alias": "RULE_3_WK_LATE_SHIFT_FAVORITE",
-        "eff_wr_v1_v4_pct": 71.74,
-        "eff_wr_v1_v3_pct": 73.53,
-        "roi_v1_v4_pct": 24.99,
-        "profit_v1_v4_units": 12.00,
-        "n_total_v1_v4": 48,
-        "n_decided_v1_v4": 46,
-        "wilson_95_ci_v1_v4_pct": [57.45, 82.68],
-        "conservative_lcb_95_pct": 57.45,
-        "max_drawdown_v1_v4_units": 3.00,
-        "note_id": "Pergeseran main line pasca-lineup (1H -> 10M) pada akhir pekan.",
+        "dataset_n_matches": 2838,
+        "n_total_all": 46,
+        "n_decided_all": 42,
+        "eff_wr_all_pct": 63.10,
+        "roi_all_pct": 12.99,
+        "profit_all_units": 5.9765,
+        "wilson_95_ci_all_pct": [47.99, 76.01],
+        "eff_wr_v1_v4_pct": 63.10,
+        "eff_wr_v1_v3_pct": 75.00,
+        "roi_v1_v4_pct": 12.99,
+        "profit_v1_v4_units": 5.9765,
+        "n_total_v1_v4": 46,
+        "n_decided_v1_v4": 42,
+        "wilson_95_ci_v1_v4_pct": [47.99, 76.01],
+        "conservative_lcb_95_pct": 47.99,
+        "le_plus_050": {"n_decided": 42, "eff_wr_pct": 63.10, "roi_pct": 12.99},
+        "ge_plus_075": {"n_decided": 0, "eff_wr_pct": None, "roi_pct": None},
+        "holdout_oos": {"n_decided": 22, "eff_wr_pct": 52.27, "roi_pct": -6.11},
+        "pure_post_v4_oos": {"n_decided": 17, "eff_wr_pct": 50.00, "roi_pct": -7.21},
+        "note_id": "Top-3 Pre-Match Clean v5: Favorite giving_drop Seg2 (0.12, 0.18] Akhir Pekan.",
     },
     RULE_NAME_SNIPER_TB02_TB01: {
         "rule_name": RULE_NAME_SNIPER_TB02_TB01,
@@ -161,21 +209,31 @@ HISTORICAL_RULE_BENCHMARKS: Dict[str, Dict[str, Any]] = {
         "wilson_95_ci_v1_v4_pct": [66.45, 92.14],
         "conservative_lcb_95_pct": 66.45,
         "max_drawdown_v1_v4_units": 1.09,
-        "note_id": "Klaster Sniper Home (sampel kecil N=32 decided; eksperimental).",
+        "note_id": "Legacy Klaster Sniper Home.",
     },
     PORTFOLIO_DECISION_SAME_SIDE_CONFLUENCE: {
         "rule_name": PORTFOLIO_DECISION_SAME_SIDE_CONFLUENCE,
         "alias": "SAME_SIDE_CONFLUENCE",
-        "eff_wr_v1_v4_pct": 100.00,
+        "dataset_n_matches": 2838,
+        "n_total_all": 28,
+        "n_decided_all": 27,
+        "eff_wr_all_pct": 64.81,
+        "roi_all_pct": 14.06,
+        "profit_all_units": 3.938,
+        "wilson_95_ci_all_pct": [46.02, 79.92],
+        "eff_wr_v1_v4_pct": 64.81,
         "eff_wr_v1_v3_pct": 100.00,
-        "roi_v1_v4_pct": 70.60,
-        "profit_v1_v4_units": 4.24,
-        "n_total_v1_v4": 6,
-        "n_decided_v1_v4": 6,
-        "wilson_95_ci_v1_v4_pct": [60.97, 100.00],
-        "conservative_lcb_95_pct": 60.97,
-        "max_drawdown_v1_v4_units": 0.00,
-        "note_id": "Konfluensi >=2 aturan searah (historis 6/6 menang; sampel kecil N=6).",
+        "roi_v1_v4_pct": 14.06,
+        "profit_v1_v4_units": 3.938,
+        "n_total_v1_v4": 28,
+        "n_decided_v1_v4": 27,
+        "wilson_95_ci_v1_v4_pct": [46.02, 79.92],
+        "conservative_lcb_95_pct": 46.02,
+        "le_plus_050": {"n_decided": 8, "eff_wr_pct": 43.75, "roi_pct": -16.68},
+        "ge_plus_075": {"n_decided": 19, "eff_wr_pct": 73.68, "roi_pct": 26.36},
+        "holdout_oos": {"n_decided": 20, "eff_wr_pct": 52.50, "roi_pct": -5.86},
+        "pure_post_v4_oos": {"n_decided": 19, "eff_wr_pct": 55.26, "roi_pct": -0.91},
+        "note_id": "Konfluensi searah Top-3 Pre-Match Clean v5 (28 total / 27 decided).",
     },
 }
 
@@ -425,6 +483,7 @@ def _build_rule_signal_from_record(
         "margin_pct_10m": record.get("margin_pct_10m"),
         "margin_delta_pp_cum": dvr_cum.get("margin_delta_pp"),
         "events_count": record.get("events_count"),
+        "analysis_mode": ANALYSIS_MODE_SINGLE_1XBET,
         "historical_reference": hist_ref,
         "active_guardrails_passed": guardrails,
         "advisory_cautions": cautions,
@@ -453,6 +512,71 @@ def _build_rule_signal_from_record(
 # =============================================================================
 # Four Canonical Pre-Match Prediction Rule Classes (`BasePredictionRule`)
 # =============================================================================
+
+
+class RULE_PM_OVR_E6(BasePredictionRule):
+    """
+    Top-1 Pre-Match Clean v5 (`V3_OVR_E6`): Early Away Drop w/ Opponent Rise `(0.12, 0.18]` (`PRE_5H -> PRE_1H`).
+
+    Canonical Boolean Predicate (`EPSILON = 1e-9`):
+      `is_comparable_3pt` AND `abs(ref_handicap_line) > EPSILON`
+      AND `movement_group_5h_1h in {'giving_drop', 'receiving_drop'}`
+      AND `dropped_side_5h_1h == 'away'`
+      AND `0.12 + EPSILON < drop_vs_rise['seg1']['delta_opp_rise'] <= 0.18 + EPSILON`
+    """
+
+    rule_name: str = RULE_NAME_V3_OVR_E6
+    rule_version: str = PREMATCH_ALERT_RULE_VERSION
+    rule_alias: str = "V3_OVR_E6_follow_seg1_any_away_opp_rise_012_018"
+
+    def evaluate_trajectory_record(self, record: Mapping[str, Any]) -> Optional[RuleSignal]:
+        rec = _ensure_enriched_3pt_record(record)
+        eligible, ref_line = _is_eligible_3pt_non_dnb(rec)
+        if not eligible or ref_line is None:
+            return None
+
+        mov_role = rec.get("movement_group_5h_1h")
+        if mov_role not in ("giving_drop", "receiving_drop"):
+            return None
+        if rec.get("dropped_side_5h_1h") != "away":
+            return None
+
+        seg1_dvr = (rec.get("drop_vs_rise") or {}).get("seg1") or {}
+        opp_rise_raw = seg1_dvr.get("delta_opp_rise")
+        if opp_rise_raw is None:
+            return None
+        opp_rise = float(opp_rise_raw)
+        if not (0.12 + EPSILON < opp_rise <= 0.18 + EPSILON):
+            return None
+
+        return _build_rule_signal_from_record(
+            record=rec,
+            rule_name=RULE_NAME_V3_OVR_E6,
+            rule_alias=self.rule_alias,
+            predicted_side="away",
+            ref_line_home=ref_line,
+            tier_code=TIER_CODE_MAIN_STAR,
+            tier_label=TIER_BADGE_MAIN_STAR,
+            experimental_low_sample=False,
+            signal_class=SIGNAL_CLASS_EXPLORATORY_DATA_MINED,
+            sub_triggers=[],
+            segment_evaluated="seg1",
+            movement_role=str(mov_role),
+            trigger_dvr=seg1_dvr,
+            historical_ref_key=RULE_NAME_V3_OVR_E6,
+        )
+
+    def evaluate(
+        self,
+        match: Dict[str, Any],
+        snapshots: List[Dict[str, Any]],
+        goal_events: Optional[List[Dict[str, Any]]] = None,
+    ) -> Optional[RuleSignal]:
+        _ = goal_events
+        rec = build_3pt_record_from_snapshots(match, snapshots)
+        if rec is None:
+            return None
+        return self.evaluate_trajectory_record(rec)
 
 
 class RULE_1_LATE_ASYM_UNDERDOG(BasePredictionRule):
@@ -764,10 +888,9 @@ class RULE_4_HOME_SHARP_VIG_SNIPER(BasePredictionRule):
 
 
 CANONICAL_PREMATCH_RULES_IN_PRIORITY_ORDER: Tuple[BasePredictionRule, ...] = (
-    RULE_1_LATE_ASYM_UNDERDOG(),
-    RULE_3_WK_LATE_SHIFT_FAVORITE(),
+    RULE_PM_OVR_E6(),
     RULE_2_WK_EARLY_UNDERDOG_RIDGE(),
-    RULE_4_HOME_SHARP_VIG_SNIPER(),
+    RULE_3_WK_LATE_SHIFT_FAVORITE(),
 )
 
 
@@ -798,6 +921,8 @@ class PortfolioEvaluationResult:
     advisory_cautions: List[str] = field(default_factory=list)
     historical_reference: Dict[str, Any] = field(default_factory=dict)
     trajectory_record: Optional[Dict[str, Any]] = None
+    zeus_support: Optional[Dict[str, Any]] = None
+    zeus_support_signals: List[RuleSignal] = field(default_factory=list)
 
     def apply_telegram_delivery_metadata(
         self,
@@ -809,7 +934,7 @@ class PortfolioEvaluationResult:
         telegram_error: Optional[str] = None,
     ) -> None:
         """Stamp Telegram delivery audit fields onto every triggered `RuleSignal.analysis_factors`."""
-        for sig in self.signals:
+        for sig in [*self.signals, *self.zeus_support_signals]:
             sig.analysis_factors["telegram_sent"] = bool(telegram_sent)
             sig.analysis_factors["telegram_message_id"] = telegram_message_id
             sig.analysis_factors["telegram_chat_id"] = telegram_chat_id
@@ -826,7 +951,7 @@ class PortfolioEvaluationResult:
         """
         ts_iso = (evaluated_at or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         rows: List[Dict[str, Any]] = []
-        for sig in self.signals:
+        for sig in [*self.signals, *self.zeus_support_signals]:
             rows.append(
                 {
                     "const_id": int(self.const_id),
@@ -1112,7 +1237,7 @@ def settle_pending_rule_evaluations_for_match(
             completed_live_candidates = {
                 str(tag)
                 for tag in (tracking_state.get("completed_checkpoints") or [])
-                if str(tag) in ("LIVE_M20", "GOAL_1_INSTANT")
+                if str(tag) in ("LIVE_M50", "GOAL_1_INSTANT", "GOAL_2_PLUS_10")
             }
             evaluated_live_cps = {
                 str(tag)

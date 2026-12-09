@@ -18,7 +18,11 @@ if TYPE_CHECKING:
         LATENCY_TIER_HUMAN_STABLE,
         LATENCY_TIER_POST_GOAL,
         LIVE_ALERT_CHECKPOINT_G1,
+        LIVE_ALERT_CHECKPOINT_G2_INSTANT,
+        LIVE_ALERT_CHECKPOINT_G2_P10,
+        LIVE_ALERT_CHECKPOINT_HT,
         LIVE_ALERT_CHECKPOINT_M20,
+        LIVE_ALERT_CHECKPOINT_M50,
         LIVE_ALERT_EVAL_CHECKPOINTS,
         LIVE_ALERT_RULE_VERSION,
         LIVE_DISLOCATION_THRESHOLD,
@@ -31,7 +35,10 @@ if TYPE_CHECKING:
         OPTION_OPSI_B,
         OPTION_OPSI_D,
         QA_SIGNAL_CLASS_EXPLORATORY_DATA_MINED,
+        QA_SIGNAL_CLASS_EXPLORATORY_GRID,
         QA_SIGNAL_CLASS_STRUCTURAL_OOS,
+        RULE_NAME_LIVE_E02,
+        RULE_NAME_LIVE_E04,
         RULE_NAME_LIVE_M02,
         RULE_NAME_LIVE_M03,
         RULE_NAME_LIVE_S06,
@@ -42,8 +49,11 @@ if TYPE_CHECKING:
         classify_live_margin_tier,
         compute_execution_price_guardrails,
         derive_live_checkpoint_features,
+        derive_live_segment_features,
         detect_live_anti_signal_avoid_sides,
         evaluate_live_alert_portfolio,
+        evaluate_live_e02,
+        evaluate_live_e04,
         evaluate_live_m02,
         evaluate_live_m03,
         evaluate_live_s06,
@@ -55,6 +65,8 @@ if TYPE_CHECKING:
         select_deduped_main_line_row,
     )
     from src.rules.prematch_alert_rules import (
+        ANALYSIS_MODE_DOUBLE_SUPPORT_ZEUS,
+        ANALYSIS_MODE_SINGLE_1XBET,
         CANONICAL_PREMATCH_RULES_IN_PRIORITY_ORDER,
         CAUTION_BALANCED_FLAT_VIG,
         CAUTION_EQUAL_SYM_TRIGGER,
@@ -72,8 +84,10 @@ if TYPE_CHECKING:
         RULE_2_WK_EARLY_UNDERDOG_RIDGE,
         RULE_3_WK_LATE_SHIFT_FAVORITE,
         RULE_4_HOME_SHARP_VIG_SNIPER,
+        RULE_PM_OVR_E6,
         RULE_NAME_SNIPER_TB02_TB01,
         RULE_NAME_V3_OVR_E5,
+        RULE_NAME_V3_OVR_E6,
         RULE_NAME_V3_WK_E1,
         RULE_NAME_V3_WK_E2,
         RULE_PRIORITY_ORDER,
@@ -89,14 +103,44 @@ if TYPE_CHECKING:
         resolve_match_portfolio_decision,
         settle_pending_rule_evaluations_for_match,
     )
+    from src.rules.zeus_support_rules import (
+        REASON_LIVE_BIG_PROB_FOLLOW_15PP,
+        REASON_LIVE_LINE_FOLLOW_GE075,
+        REASON_LIVE_LINE_SHIFT_ZEUS_FIRST,
+        REASON_LIVE_MOVE_ZEUS_LEADS_10PP,
+        REASON_PM_BIG_MED_PROB_FOLLOW_15PP,
+        REASON_PM_LINE_FADE_ZEUS,
+        REASON_RENTANG_EMAS_2_TO_5,
+        RULE_NAME_LIVE_E02_ZEUS,
+        RULE_NAME_LIVE_E04_ZEUS,
+        RULE_NAME_LIVE_M02_ZEUS,
+        RULE_NAME_V3_OVR_E6_ZEUS,
+        RULE_NAME_V3_WK_E1_ZEUS,
+        RULE_NAME_V3_WK_E2_ZEUS,
+        STATUS_CONFIRMED,
+        STATUS_NOT_CONFIRMED,
+        STATUS_ZEUS_UNAVAILABLE,
+        ZEUS_COMPANION_RULE_MAP,
+        ZEUS_SUPPORT_RULE_SUFFIX,
+        ZEUS_SUPPORT_RULE_VERSION,
+        ZeusSupportAssessment,
+        attach_live_zeus_support,
+        attach_prematch_zeus_support,
+        evaluate_live_zeus_support,
+        evaluate_prematch_zeus_support,
+    )
 
 _PREMATCH_ALERT_EXPORTS: frozenset[str] = frozenset(
     {
+        "ANALYSIS_MODE_SINGLE_1XBET",
+        "ANALYSIS_MODE_DOUBLE_SUPPORT_ZEUS",
+        "RULE_PM_OVR_E6",
         "RULE_1_LATE_ASYM_UNDERDOG",
         "RULE_2_WK_EARLY_UNDERDOG_RIDGE",
         "RULE_3_WK_LATE_SHIFT_FAVORITE",
         "RULE_4_HOME_SHARP_VIG_SNIPER",
         "CANONICAL_PREMATCH_RULES_IN_PRIORITY_ORDER",
+        "RULE_NAME_V3_OVR_E6",
         "RULE_NAME_V3_OVR_E5",
         "RULE_NAME_V3_WK_E1",
         "RULE_NAME_V3_WK_E2",
@@ -133,10 +177,16 @@ _LIVE_ALERT_EXPORTS: frozenset[str] = frozenset(
         "LIVE_ALERT_RULE_VERSION",
         "LIVE_ALERT_CHECKPOINT_M20",
         "LIVE_ALERT_CHECKPOINT_G1",
+        "LIVE_ALERT_CHECKPOINT_G2_INSTANT",
+        "LIVE_ALERT_CHECKPOINT_G2_P10",
+        "LIVE_ALERT_CHECKPOINT_HT",
+        "LIVE_ALERT_CHECKPOINT_M50",
         "LIVE_ALERT_EVAL_CHECKPOINTS",
         "LIVE_MODE_OPSI_B_AND_D",
         "LIVE_MODE_OPSI_D_ONLY",
         "LIVE_MODE_DISABLED",
+        "RULE_NAME_LIVE_E02",
+        "RULE_NAME_LIVE_E04",
         "RULE_NAME_LIVE_S06",
         "RULE_NAME_LIVE_M03",
         "RULE_NAME_LIVE_M02",
@@ -150,6 +200,7 @@ _LIVE_ALERT_EXPORTS: frozenset[str] = frozenset(
         "LIVE_M02_MIN_MINUTE",
         "QA_SIGNAL_CLASS_STRUCTURAL_OOS",
         "QA_SIGNAL_CLASS_EXPLORATORY_DATA_MINED",
+        "QA_SIGNAL_CLASS_EXPLORATORY_GRID",
         "LATENCY_TIER_HUMAN_STABLE",
         "LATENCY_TIER_POST_GOAL",
         "CAUTION_OPPOSITE_TO_PREMATCH_ALERT",
@@ -168,7 +219,10 @@ _LIVE_ALERT_EXPORTS: frozenset[str] = frozenset(
         "resolve_prematch_alert_context",
         "recover_prior_live_m20_summary",
         "derive_live_checkpoint_features",
+        "derive_live_segment_features",
         "detect_live_anti_signal_avoid_sides",
+        "evaluate_live_e02",
+        "evaluate_live_e04",
         "evaluate_live_s06",
         "evaluate_live_m03",
         "evaluate_live_m02",
@@ -178,12 +232,42 @@ _LIVE_ALERT_EXPORTS: frozenset[str] = frozenset(
     }
 )
 
+_ZEUS_SUPPORT_EXPORTS: frozenset[str] = frozenset(
+    {
+        "REASON_RENTANG_EMAS_2_TO_5",
+        "REASON_PM_BIG_MED_PROB_FOLLOW_15PP",
+        "REASON_PM_LINE_FADE_ZEUS",
+        "REASON_LIVE_BIG_PROB_FOLLOW_15PP",
+        "REASON_LIVE_LINE_FOLLOW_GE075",
+        "REASON_LIVE_MOVE_ZEUS_LEADS_10PP",
+        "REASON_LIVE_LINE_SHIFT_ZEUS_FIRST",
+        "ZEUS_SUPPORT_RULE_SUFFIX",
+        "ZEUS_SUPPORT_RULE_VERSION",
+        "RULE_NAME_V3_OVR_E6_ZEUS",
+        "RULE_NAME_V3_WK_E1_ZEUS",
+        "RULE_NAME_V3_WK_E2_ZEUS",
+        "RULE_NAME_LIVE_E02_ZEUS",
+        "RULE_NAME_LIVE_M02_ZEUS",
+        "RULE_NAME_LIVE_E04_ZEUS",
+        "ZEUS_COMPANION_RULE_MAP",
+        "STATUS_CONFIRMED",
+        "STATUS_NOT_CONFIRMED",
+        "STATUS_ZEUS_UNAVAILABLE",
+        "ZeusSupportAssessment",
+        "evaluate_prematch_zeus_support",
+        "evaluate_live_zeus_support",
+        "attach_prematch_zeus_support",
+        "attach_live_zeus_support",
+    }
+)
+
 __all__ = [
     "BasePredictionRule",
     "RuleSignal",
     "settle_asian_handicap_outcome",
     *sorted(_PREMATCH_ALERT_EXPORTS),
     *sorted(_LIVE_ALERT_EXPORTS),
+    *sorted(_ZEUS_SUPPORT_EXPORTS),
 ]
 
 
@@ -194,6 +278,10 @@ def __getattr__(name: str) -> Any:
         return getattr(_mod, name)
     if name in _LIVE_ALERT_EXPORTS:
         from src.rules import live_alert_rules as _mod
+
+        return getattr(_mod, name)
+    if name in _ZEUS_SUPPORT_EXPORTS:
+        from src.rules import zeus_support_rules as _mod
 
         return getattr(_mod, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

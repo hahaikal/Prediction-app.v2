@@ -33,6 +33,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from src.analysis.live_analysis import (
+    classify_segment_rom_movement_group,
+    compute_live_segment_drop_vs_rise,
+)
 from src.analysis.prematch_drop import (
     DAY_TYPE_WEEKEND,
     EPSILON,
@@ -44,6 +48,7 @@ from src.config import parse_telegram_live_mode
 from src.db.repository import DatabaseRepository
 from src.rules.base import RuleSignal
 from src.rules.prematch_alert_rules import (
+    ANALYSIS_MODE_SINGLE_1XBET,
     PORTFOLIO_DECISION_NO_SIGNAL,
     PORTFOLIO_DECISION_OPPOSITE_SIDE_CONFLICT,
     PORTFOLIO_DECISION_SAME_SIDE_CONFLUENCE,
@@ -56,28 +61,38 @@ from src.rules.prematch_alert_rules import (
 # Canonical Live Rule, Mode, & Portfolio Constants
 # =============================================================================
 
-LIVE_ALERT_RULE_VERSION: str = "1.0.0-live"
+LIVE_ALERT_RULE_VERSION: str = "2.0.0-top3"
 LIVE_ALERT_CHECKPOINT_M20: str = "LIVE_M20"
 LIVE_ALERT_CHECKPOINT_G1: str = "GOAL_1_INSTANT"
+LIVE_ALERT_CHECKPOINT_G2_INSTANT: str = "GOAL_2_INSTANT"
+LIVE_ALERT_CHECKPOINT_G2_P10: str = "GOAL_2_PLUS_10"
+LIVE_ALERT_CHECKPOINT_HT: str = "LIVE_HT"
+LIVE_ALERT_CHECKPOINT_M50: str = "LIVE_M50"
 LIVE_ALERT_EVAL_CHECKPOINTS: frozenset[str] = frozenset(
-    {LIVE_ALERT_CHECKPOINT_M20, LIVE_ALERT_CHECKPOINT_G1}
+    {
+        LIVE_ALERT_CHECKPOINT_G1,
+        LIVE_ALERT_CHECKPOINT_G2_P10,
+        LIVE_ALERT_CHECKPOINT_M50,
+    }
 )
 
 LIVE_MODE_OPSI_B_AND_D: str = "OPSI_B_AND_D"
 LIVE_MODE_OPSI_D_ONLY: str = "OPSI_D_ONLY"
 LIVE_MODE_DISABLED: str = "DISABLED"
 
+RULE_NAME_LIVE_E02: str = "LIVE_E02"
+RULE_NAME_LIVE_M02: str = "LIVE_M02"
+RULE_NAME_LIVE_E04: str = "LIVE_E04"
 RULE_NAME_LIVE_S06: str = "LIVE_S06"
 RULE_NAME_LIVE_M03: str = "LIVE_M03"
-RULE_NAME_LIVE_M02: str = "LIVE_M02"
 
 SUB_TRIGGER_LIVE_M07: str = "LIVE_M07_TIER_5_7"
 SUB_TRIGGER_LIVE_M06: str = "LIVE_M06_WEEKEND"
 
 LIVE_RULE_PRIORITY_ORDER: Tuple[str, ...] = (
-    RULE_NAME_LIVE_S06,
+    RULE_NAME_LIVE_E02,
     RULE_NAME_LIVE_M02,
-    RULE_NAME_LIVE_M03,
+    RULE_NAME_LIVE_E04,
 )
 
 OPTION_OPSI_D: str = "OPSI_D"
@@ -94,6 +109,7 @@ LIVE_M02_MIN_MINUTE: int = 16
 
 QA_SIGNAL_CLASS_STRUCTURAL_OOS: str = "LIVE_STRUCTURAL_OOS_CONFIRMED"
 QA_SIGNAL_CLASS_EXPLORATORY_DATA_MINED: str = "LIVE_EXPLORATORY_DATA_MINED"
+QA_SIGNAL_CLASS_EXPLORATORY_GRID: str = "LIVE_EXPLORATORY_GRID"
 
 LATENCY_TIER_HUMAN_STABLE: str = "HUMAN_STABLE"
 LATENCY_TIER_POST_GOAL: str = "LATENCY_SENSITIVE_POST_GOAL"
@@ -107,9 +123,11 @@ EXECUTION_ACTION_TOLERANSI_025: str = "AMBIL_TOLERANSI_025"
 EXECUTION_ACTION_HARD_STOP: str = "HARD_STOP_SKIP"
 
 _RULE_GUARDRAIL_PARAMS: Dict[str, Tuple[float, float]] = {
+    RULE_NAME_LIVE_E02: (1.65, 0.10),
+    RULE_NAME_LIVE_M02: (1.68, 0.10),
+    RULE_NAME_LIVE_E04: (1.62, 0.08),
     RULE_NAME_LIVE_S06: (1.65, 0.10),
     RULE_NAME_LIVE_M03: (1.68, 0.08),
-    RULE_NAME_LIVE_M02: (1.68, 0.10),
 }
 SHIFT_025_ODDS_FLOOR: float = 1.80
 SHIFT_025_MAX_ODDS_DROP: float = 0.05
@@ -384,45 +402,144 @@ HISTORICAL_LIVE_RULE_BENCHMARKS: Dict[str, Dict[str, Any]] = {
             "LIVE_S05 (67.98%, n=89); filter eksplorasi."
         ),
     },
+    RULE_NAME_LIVE_E02: {
+        "benchmark_key": RULE_NAME_LIVE_E02,
+        "rule_name": RULE_NAME_LIVE_E02,
+        "sub_variant": None,
+        "alias": "LIVE_E02_g2_p10_follow_rom_giving_drop",
+        "dataset_n_matches": 2593,
+        "qa_signal_class": QA_SIGNAL_CLASS_EXPLORATORY_GRID,
+        "execution_latency_tier": LATENCY_TIER_POST_GOAL,
+        "n_total_all": 86,
+        "n_decided_all": 83,
+        "eff_wr_all_pct": 65.66,
+        "roi_all_pct": 29.62,
+        "profit_all_units": 25.474,
+        "wilson_95_ci_all_pct": [54.96, 74.98],
+        "conservative_lcb_95_pct": 54.96,
+        "le_plus_050": {"n_decided": 70, "eff_wr_pct": 65.00, "roi_pct": 27.42},
+        "ge_plus_075": {"n_decided": 13, "eff_wr_pct": 69.23, "roi_pct": 41.98},
+        "discovery": {
+            "n_total": 37,
+            "n_decided": 37,
+            "eff_wr_pct": 66.22,
+            "roi_pct": 27.43,
+        },
+        "holdout_oos": {
+            "n_total": 49,
+            "n_decided": 46,
+            "eff_wr_pct": 65.22,
+            "roi_pct": 31.28,
+            "wilson_95_ci_pct": [50.77, 77.32],
+        },
+        "pure_post_v3_oos": {
+            "n_total": 44,
+            "n_decided": 41,
+            "eff_wr_pct": 67.07,
+            "roi_pct": 32.94,
+            "wilson_95_ci_pct": [51.78, 79.44],
+        },
+        "warnings": {
+            "low_sample_warning": False,
+            "overfit_risk_warning": True,
+            "data_snooping_warning": True,
+            "refined_filter_caution": True,
+        },
+        "note_id": (
+            "Top-1 Live Clean v5 (GOAL_2_PLUS_10): follow rom_giving_drop di G2->G2+10 "
+            "(Pure Post-v3 OOS 67.07% n=41; +32.94% ROI)."
+        ),
+    },
+    RULE_NAME_LIVE_E04: {
+        "benchmark_key": RULE_NAME_LIVE_E04,
+        "rule_name": RULE_NAME_LIVE_E04,
+        "sub_variant": None,
+        "alias": "LIVE_E04_ht_m50_follow_rom_rec_012_015",
+        "dataset_n_matches": 2593,
+        "qa_signal_class": QA_SIGNAL_CLASS_EXPLORATORY_GRID,
+        "execution_latency_tier": LATENCY_TIER_HUMAN_STABLE,
+        "n_total_all": 35,
+        "n_decided_all": 35,
+        "eff_wr_all_pct": 67.14,
+        "roi_all_pct": 35.98,
+        "profit_all_units": 12.5935,
+        "wilson_95_ci_all_pct": [50.58, 80.32],
+        "conservative_lcb_95_pct": 50.58,
+        "le_plus_050": {"n_decided": 12, "eff_wr_pct": 58.33, "roi_pct": 21.05},
+        "ge_plus_075": {"n_decided": 23, "eff_wr_pct": 71.74, "roi_pct": 43.77},
+        "discovery": {
+            "n_total": 14,
+            "n_decided": 14,
+            "eff_wr_pct": 71.43,
+            "roi_pct": 39.05,
+        },
+        "holdout_oos": {
+            "n_total": 21,
+            "n_decided": 21,
+            "eff_wr_pct": 64.29,
+            "roi_pct": 33.94,
+            "wilson_95_ci_pct": [43.11, 81.05],
+        },
+        "pure_post_v3_oos": {
+            "n_total": 21,
+            "n_decided": 21,
+            "eff_wr_pct": 64.29,
+            "roi_pct": 33.94,
+            "wilson_95_ci_pct": [43.11, 81.05],
+        },
+        "warnings": {
+            "low_sample_warning": False,
+            "overfit_risk_warning": True,
+            "data_snooping_warning": True,
+            "refined_filter_caution": True,
+        },
+        "note_id": (
+            "Top-3 Live Clean v5 (LIVE_M50): follow rom_receiving_drop (0.12, 0.15] di HT->M50 "
+            "(OOS 64.29% n=21; +33.94% ROI)."
+        ),
+    },
     RULE_NAME_LIVE_M02: {
         "benchmark_key": RULE_NAME_LIVE_M02,
         "rule_name": RULE_NAME_LIVE_M02,
         "sub_variant": None,
         "alias": "G1_FADE_DISLOC030_MIN16_TRAIL_T57",
+        "dataset_n_matches": 2593,
         "qa_signal_class": QA_SIGNAL_CLASS_EXPLORATORY_DATA_MINED,
         "execution_latency_tier": LATENCY_TIER_POST_GOAL,
-        "n_total_all": 57,
-        "n_decided_all": 56,
-        "eff_wr_all_pct": 75.00,
-        "subbet_wr_all_pct": 77.78,
-        "roi_all_pct": 42.56,
-        "profit_all_units": 24.26,
-        "wilson_95_ci_all_pct": [62.31, 84.48],
-        "conservative_lcb_95_pct": 62.31,
+        "n_total_all": 59,
+        "n_decided_all": 57,
+        "eff_wr_all_pct": 64.91,
+        "subbet_wr_all_pct": 67.86,
+        "roi_all_pct": 23.21,
+        "profit_all_units": 13.6935,
+        "wilson_95_ci_all_pct": [51.94, 76.00],
+        "conservative_lcb_95_pct": 51.94,
         "max_drawdown_all_units": 2.06,
         "breakeven_odds_slip_all": 0.5775,
+        "le_plus_050": {"n_decided": 3, "eff_wr_pct": 100.00, "roi_pct": 84.63},
+        "ge_plus_075": {"n_decided": 54, "eff_wr_pct": 62.96, "roi_pct": 19.92},
         "discovery": {
-            "n_total": 40,
-            "n_decided": 39,
-            "eff_wr_pct": 73.08,
-            "roi_pct": 37.91,
+            "n_total": 19,
+            "n_decided": 19,
+            "eff_wr_pct": 68.42,
+            "roi_pct": 27.43,
         },
         "holdout_oos": {
-            "n_total": 17,
-            "n_decided": 17,
-            "eff_wr_pct": 79.41,
-            "roi_pct": 53.48,
-            "wilson_95_ci_pct": [55.80, 92.18],
+            "n_total": 40,
+            "n_decided": 38,
+            "eff_wr_pct": 63.16,
+            "roi_pct": 21.21,
+            "wilson_95_ci_pct": [47.28, 76.62],
         },
         "pure_post_v3_oos": {
-            "n_total": 15,
-            "n_decided": 15,
-            "eff_wr_pct": 76.67,
-            "roi_pct": 48.31,
-            "wilson_95_ci_pct": [51.37, 91.09],
+            "n_total": 38,
+            "n_decided": 36,
+            "eff_wr_pct": 61.11,
+            "roi_pct": 17.47,
+            "wilson_95_ci_pct": [44.86, 75.22],
         },
         "warnings": {
-            "low_sample_warning": True,
+            "low_sample_warning": False,
             "overfit_risk_warning": True,
             "data_snooping_warning": True,
             "refined_filter_caution": True,
@@ -431,8 +548,8 @@ HISTORICAL_LIVE_RULE_BENCHMARKS: Dict[str, Dict[str, Any]] = {
         "parent_eff_wr_all_pct": 56.21,
         "parent_n_decided_all": 612,
         "note_id": (
-            "Opsi B (Pasca-Gol 1 min>=16): subset disloc>=0.30 dari induk "
-            "LIVE_S02 (56.21%, n=612); OOS n=17 dec, filter eksplorasi."
+            "Top-2 Live Clean v5 (GOAL_1_INSTANT min>=16 tier 5-7%): fade disloc>=0.30 ke sisi tertinggal "
+            "(ALL 64.91% n=57; OOS 63.16% n=38)."
         ),
     },
     "LIVE_CONFLUENCE_S06_M02": {
@@ -1112,6 +1229,215 @@ def derive_live_checkpoint_features(
     }
 
 
+def _deduped_tag_batch(
+    snapshots: Sequence[Mapping[str, Any]],
+    const_id: int,
+    checkpoint_tag: str,
+) -> Optional[List[Dict[str, Any]]]:
+    rows = [
+        dict(r, const_id=const_id)
+        for r in snapshots
+        if str(r.get("checkpoint_tag") or "") == checkpoint_tag
+        and (r.get("const_id") is None or int(r["const_id"]) == const_id)
+    ]
+    if not rows:
+        return None
+    return deduplicate_snapshot_rows(rows).get((const_id, checkpoint_tag))
+
+
+def derive_live_segment_features(
+    match: Mapping[str, Any],
+    from_tag: str,
+    to_tag: str,
+    snapshots: Sequence[Mapping[str, Any]],
+    *,
+    goal_events: Optional[Sequence[Mapping[str, Any]]] = None,
+    tracking_state: Optional[Mapping[str, Any]] = None,
+    existing_rule_evaluations: Optional[Sequence[Mapping[str, Any]]] = None,
+    prematch_context: Optional[Mapping[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Derive live comparable-line segment features (`from_tag -> to_tag`) directly from
+    raw `odds_snapshots` without requiring `PRE_10M`.
+    """
+    _ = goal_events
+    if match.get("const_id") is None or not snapshots:
+        return None
+    const_id = int(match["const_id"])
+
+    t0_batch = _deduped_tag_batch(snapshots, const_id, from_tag)
+    t1_batch = _deduped_tag_batch(snapshots, const_id, to_tag)
+    if not t0_batch or not t1_batch:
+        return None
+
+    t0_main = select_deduped_main_line_row(t0_batch, const_id, from_tag)
+    t1_main = select_deduped_main_line_row(t1_batch, const_id, to_tag)
+    if t0_main is None or t1_main is None:
+        return None
+
+    t0_by_line = {round(float(r["handicap_line"]), 2): r for r in t0_batch}
+    t1_by_line = {round(float(r["handicap_line"]), 2): r for r in t1_batch}
+    l0_main = round(float(t0_main["handicap_line"]), 2)
+    l1_main = round(float(t1_main["handicap_line"]), 2)
+
+    ref_line: Optional[float] = None
+    if l0_main in t1_by_line:
+        ref_line = l0_main
+    elif l1_main in t0_by_line:
+        ref_line = l1_main
+    else:
+        common_lines = sorted(set(t0_by_line.keys()) & set(t1_by_line.keys()))
+        if common_lines:
+            ref_line = min(
+                common_lines,
+                key=lambda ln: (_row_odds_diff(t0_by_line[ln]) + _row_odds_diff(t1_by_line[ln]), abs(ln)),
+            )
+
+    if ref_line is None:
+        return None
+
+    r0 = t0_by_line[ref_line]
+    r1 = t1_by_line[ref_line]
+    oh0, oa0 = _safe_float(r0.get("odds_home")), _safe_float(r0.get("odds_away"))
+    oh1, oa1 = _safe_float(r1.get("odds_home")), _safe_float(r1.get("odds_away"))
+    if None in (oh0, oa0, oh1, oa1):
+        return None
+    assert oh0 is not None and oa0 is not None and oh1 is not None and oa1 is not None
+
+    sh0 = _safe_int(t0_main.get("score_home")) or 0
+    sa0 = _safe_int(t0_main.get("score_away")) or 0
+    sh1 = _safe_int(t1_main.get("score_home")) or 0
+    sa1 = _safe_int(t1_main.get("score_away")) or 0
+    score_unchanged = (sh0 == sh1) and (sa0 == sa1)
+
+    dh = float(oh0) - float(oh1)
+    da = float(oa0) - float(oa1)
+    dropped_side: Optional[str] = None
+    movement_group: str = "unchanged"
+    if dh > EPSILON and da <= EPSILON:
+        dropped_side = "home"
+        if abs(ref_line) <= EPSILON:
+            movement_group = "dnb_home_drop"
+        else:
+            movement_group = "giving_drop" if ref_line < 0.0 else "receiving_drop"
+    elif da > EPSILON and dh <= EPSILON:
+        dropped_side = "away"
+        if abs(ref_line) <= EPSILON:
+            movement_group = "dnb_away_drop"
+        else:
+            movement_group = "giving_drop" if ref_line > 0.0 else "receiving_drop"
+    elif dh > EPSILON and da > EPSILON:
+        movement_group = "both_drop"
+    elif dh < -EPSILON and da < -EPSILON:
+        movement_group = "both_rose"
+
+    seg_key = f"{from_tag.lower()}__to__{to_tag.lower()}"
+    segment_dict: Dict[str, Any] = {
+        "segment_key": seg_key,
+        "from_tag": from_tag,
+        "to_tag": to_tag,
+        "is_comparable": True,
+        "score_start": f"{sh0}-{sa0}",
+        "score_end": f"{sh1}-{sa1}",
+        "score_unchanged": score_unchanged,
+        "ref_handicap_line": _normalize_zero(ref_line, 2),
+        "movement_group": movement_group,
+        "dropped_side": dropped_side,
+        "odds_home_start": round(oh0, 4),
+        "odds_away_start": round(oa0, 4),
+        "odds_home_end": round(oh1, 4),
+        "odds_away_end": round(oa1, 4),
+    }
+    rom_group = classify_segment_rom_movement_group(segment_dict)
+    dvr = compute_live_segment_drop_vs_rise(segment_dict)
+    segment_dict["rom_movement_group"] = rom_group
+    segment_dict["delta_drop"] = dvr.get("delta_drop")
+    segment_dict["delta_opp_rise"] = dvr.get("delta_opp_rise")
+
+    cp_min = _safe_int(t1_main.get("match_minute"))
+    m_eff = _compute_m_eff_for_tau(to_tag, cp_min, None)
+    rem_time_fraction = round(max(0.05, (90.0 - min(m_eff, 85.0)) / 90.0), 4)
+    margin_pct = _safe_float(r1.get("margin_pct"))
+    if margin_pct is None:
+        margin_pct = round(((1.0 / oh1) + (1.0 / oa1) - 1.0) * 100.0, 4)
+
+    live_rom_line = round(float(ref_line) + float(sh1 - sa1), 4)
+    if abs(live_rom_line) <= EPSILON:
+        live_rom_line = 0.0
+
+    wib_fields = extract_wib_schedule_fields(match.get("kickoff_ts"))
+    day_type = wib_fields.get("day_type") or match.get("day_type")
+    if day_type is None and match.get("kickoff_ts"):
+        try:
+            day_type = classify_day_type_wib(match["kickoff_ts"])
+        except ValueError:
+            day_type = None
+
+    pm_ctx = (
+        dict(prematch_context)
+        if prematch_context is not None
+        else resolve_prematch_alert_context(
+            tracking_state=tracking_state,
+            existing_rule_evaluations=existing_rule_evaluations,
+        )
+    )
+
+    is_synced_start = _compute_is_score_synced(from_tag, sh0, sa0)
+    is_synced_end = _compute_is_score_synced(to_tag, sh1, sa1)
+
+    return {
+        "const_id": const_id,
+        "checkpoint_tag": to_tag,
+        "from_tag": from_tag,
+        "to_tag": to_tag,
+        "is_comparable": True,
+        "score_unchanged": score_unchanged,
+        "is_score_synced_start": is_synced_start,
+        "is_score_synced_with_goal_tag": is_synced_end,
+        "rom_movement_group": rom_group,
+        "movement_group": movement_group,
+        "dropped_side": dropped_side,
+        "delta_drop": dvr.get("delta_drop"),
+        "delta_opp_rise": dvr.get("delta_opp_rise"),
+        "segment": segment_dict,
+        "captured_at": t1_main.get("captured_at"),
+        "league_name": match.get("league_name"),
+        "country_name": match.get("country_name"),
+        "home_team": str(match.get("home_team") or ""),
+        "away_team": str(match.get("away_team") or ""),
+        "kickoff_ts": match.get("kickoff_ts"),
+        "kickoff_wib": wib_fields.get("kickoff_wib") or match.get("kickoff_wib"),
+        "weekday_wib_id": wib_fields.get("weekday_wib_id") or match.get("weekday_wib_id"),
+        "day_type": day_type,
+        "events_count": match.get("events_count"),
+        "score_home": sh1,
+        "score_away": sa1,
+        "score_str": f"{sh1}-{sa1}",
+        "cp_match_minute": cp_min,
+        "first_goal_minute": None,
+        "safe_minute": cp_min if cp_min is not None else int(_DEFAULT_NULL_MINUTE_BY_TAG.get(to_tag, m_eff)),
+        "m_eff": m_eff,
+        "rem_time_fraction": rem_time_fraction,
+        "live_main_line_home": _normalize_zero(ref_line, 2),
+        "live_odds_home": round(oh1, 4),
+        "live_odds_away": round(oa1, 4),
+        "live_margin_pct": round(margin_pct, 4),
+        "live_margin_tier": classify_live_margin_tier(margin_pct),
+        "live_market_balance_label": r1.get("market_balance_label"),
+        "market_source": str(r1.get("market_source") or "std_hdp"),
+        "live_rest_of_match_line_home": live_rom_line,
+        "pre_10m_main_line_home": None,
+        "pre_10m_main_balance_label": None,
+        "prematch_favorite_side": None,
+        "prematch_underdog_side": None,
+        "expected_rem_line_linear_home": None,
+        "line_dislocation_home": None,
+        "fade_side": None,
+        "prematch_alert_context": pm_ctx,
+        "prior_live_m20_alert": None,
+    }
+
+
 # =============================================================================
 # Defensive Orthogonality Guardrails (`ANTI_L1`–`ANTI_L4`)
 # =============================================================================
@@ -1344,6 +1670,7 @@ def _build_live_rule_signal(
         "live_margin_tier": features.get("live_margin_tier"),
         "live_market_balance_label": features.get("live_market_balance_label"),
         "market_source": features.get("market_source"),
+        "analysis_mode": ANALYSIS_MODE_SINGLE_1XBET,
         "pre_10m_main_line_home": features.get("pre_10m_main_line_home"),
         "pre_10m_main_balance_label": features.get("pre_10m_main_balance_label"),
         "prematch_favorite_side": features.get("prematch_favorite_side"),
@@ -1378,6 +1705,102 @@ def _build_live_rule_signal(
         odds_at_trigger=round(odds_trig, 4),
         analysis_factors=factors,
     )
+
+
+def evaluate_live_e02(
+    features: Mapping[str, Any],
+    *,
+    anti_signals: Optional[Sequence[Mapping[str, str]]] = None,
+) -> Optional[RuleSignal]:
+    """
+    Evaluate Top-1 Live Clean v5 (`LIVE_E02`): `GOAL_2_INSTANT -> GOAL_2_PLUS_10`
+    same-score comparable `rom_giving_drop`, follow `dropped_side` (`ALL 65.66%, Pure Post-v3 67.07%`).
+    """
+    if str(features.get("from_tag") or "") != LIVE_ALERT_CHECKPOINT_G2_INSTANT:
+        return None
+    if str(features.get("to_tag") or "") != LIVE_ALERT_CHECKPOINT_G2_P10:
+        return None
+    if features.get("is_comparable") is not True or features.get("score_unchanged") is not True:
+        return None
+    if features.get("is_score_synced_start") is not True:
+        return None
+    if features.get("rom_movement_group") != "rom_giving_drop":
+        return None
+    side = features.get("dropped_side")
+    if side not in ("home", "away"):
+        return None
+
+    antis = list(anti_signals) if anti_signals is not None else []
+    if any(a.get("avoid_side") == side for a in antis):
+        return None
+
+    sig = _build_live_rule_signal(
+        features=features,
+        rule_name=RULE_NAME_LIVE_E02,
+        rule_alias="LIVE_E02_g2_p10_follow_rom_giving_drop",
+        predicted_side=str(side),
+        matched_options=[OPTION_OPSI_B],
+        sub_triggers=[],
+        benchmark_key=RULE_NAME_LIVE_E02,
+        qa_signal_class=QA_SIGNAL_CLASS_EXPLORATORY_GRID,
+        execution_latency_tier=LATENCY_TIER_POST_GOAL,
+        tier_label="🔥 TOP-1 LIVE [GOAL_2_PLUS_10 · RoM Giving Drop]",
+        prematch_alert_dependency=False,
+        anti_signals=antis,
+    )
+    sig.analysis_factors["segment_from_tag"] = features.get("from_tag")
+    sig.analysis_factors["segment_rom_movement_group"] = features.get("rom_movement_group")
+    sig.analysis_factors["segment_delta_drop"] = features.get("delta_drop")
+    return sig
+
+
+def evaluate_live_e04(
+    features: Mapping[str, Any],
+    *,
+    anti_signals: Optional[Sequence[Mapping[str, str]]] = None,
+) -> Optional[RuleSignal]:
+    """
+    Evaluate Top-3 Live Clean v5 (`LIVE_E04`): `LIVE_HT -> LIVE_M50`
+    same-score comparable `rom_receiving_drop` with `delta_drop in (0.12, 0.15]`,
+    follow `dropped_side` (`ALL 67.14%, OOS 64.29%`).
+    """
+    if str(features.get("from_tag") or "") != LIVE_ALERT_CHECKPOINT_HT:
+        return None
+    if str(features.get("to_tag") or "") != LIVE_ALERT_CHECKPOINT_M50:
+        return None
+    if features.get("is_comparable") is not True or features.get("score_unchanged") is not True:
+        return None
+    if features.get("rom_movement_group") != "rom_receiving_drop":
+        return None
+    side = features.get("dropped_side")
+    if side not in ("home", "away"):
+        return None
+    dd = _safe_float(features.get("delta_drop"))
+    if dd is None or not ((0.12 + EPSILON) < dd <= (0.15 + EPSILON)):
+        return None
+
+    antis = list(anti_signals) if anti_signals is not None else []
+    if any(a.get("avoid_side") == side for a in antis):
+        return None
+
+    sig = _build_live_rule_signal(
+        features=features,
+        rule_name=RULE_NAME_LIVE_E04,
+        rule_alias="LIVE_E04_ht_m50_follow_rom_rec_012_015",
+        predicted_side=str(side),
+        matched_options=[OPTION_OPSI_B],
+        sub_triggers=[],
+        benchmark_key=RULE_NAME_LIVE_E04,
+        qa_signal_class=QA_SIGNAL_CLASS_EXPLORATORY_GRID,
+        execution_latency_tier=LATENCY_TIER_HUMAN_STABLE,
+        tier_label="🔥 TOP-3 LIVE [LIVE_M50 · RoM Rec Drop (0.12,0.15]]",
+        prematch_alert_dependency=False,
+        anti_signals=antis,
+    )
+    sig.analysis_factors["segment_from_tag"] = features.get("from_tag")
+    sig.analysis_factors["segment_rom_movement_group"] = features.get("rom_movement_group")
+    sig.analysis_factors["segment_delta_drop"] = features.get("delta_drop")
+    return sig
 
 
 def evaluate_live_s06(
@@ -1609,6 +2032,8 @@ class LivePortfolioEvaluationResult:
     advisory_cautions: List[str] = field(default_factory=list)
     historical_reference: Dict[str, Any] = field(default_factory=dict)
     features: Optional[Dict[str, Any]] = None
+    zeus_support: Optional[Dict[str, Any]] = None
+    zeus_support_signals: List[RuleSignal] = field(default_factory=list)
 
     def apply_telegram_delivery_metadata(
         self,
@@ -1620,7 +2045,7 @@ class LivePortfolioEvaluationResult:
         telegram_error: Optional[str] = None,
     ) -> None:
         """Stamp Telegram delivery metadata onto every triggered live `RuleSignal.analysis_factors`."""
-        for sig in self.signals:
+        for sig in [*self.signals, *self.zeus_support_signals]:
             sig.analysis_factors["telegram_sent"] = bool(telegram_sent)
             sig.analysis_factors["telegram_message_id"] = telegram_message_id
             sig.analysis_factors["telegram_chat_id"] = telegram_chat_id
@@ -1694,7 +2119,7 @@ class LivePortfolioEvaluationResult:
         """
         ts_iso = (evaluated_at or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         rows: List[Dict[str, Any]] = []
-        for sig in self.signals:
+        for sig in [*self.signals, *self.zeus_support_signals]:
             rows.append(
                 {
                     "const_id": int(self.const_id),
@@ -1955,11 +2380,10 @@ def evaluate_live_alert_portfolio(
     prior_live_m20_alert: Optional[Mapping[str, Any]] = None,
 ) -> LivePortfolioEvaluationResult:
     """
-    Canonical runtime live checkpoint evaluator (`P_LIVE_BD`) for `LIVE_M20` & `GOAL_1_INSTANT`:
-      - Honors `mode` (`OPSI_B_AND_D`, `OPSI_D_ONLY`, `DISABLED`).
-      - Derives zero-skew features strictly from post-retry `odds_snapshots` rows.
-      - Evaluates active live rules, enforces `ANTI_L1`–`ANTI_L4` orthogonality, and resolves
-        per-checkpoint portfolio decision (`SINGLE_SIGNAL` / `SAME_SIDE_CONFLUENCE` / `OPPOSITE_SIDE_CONFLICT`).
+    Canonical runtime live checkpoint evaluator for the Top-3 Live Clean v5 portfolio:
+      - `GOAL_2_PLUS_10` -> `LIVE_E02` (from `GOAL_2_INSTANT -> GOAL_2_PLUS_10`, no `PRE_10M` needed)
+      - `GOAL_1_INSTANT` -> `LIVE_M02` (from `PRE_10M` & `GOAL_1_INSTANT`)
+      - `LIVE_M50`       -> `LIVE_E04` (from `LIVE_HT -> LIVE_M50`, no `PRE_10M` needed)
     """
     cid = int(match.get("const_id", 0))
     resolved_mode = parse_live_alert_mode(mode)
@@ -1972,7 +2396,7 @@ def evaluate_live_alert_portfolio(
             decision=PORTFOLIO_DECISION_NO_SIGNAL,
         )
 
-    if resolved_mode == LIVE_MODE_OPSI_D_ONLY and checkpoint_tag == LIVE_ALERT_CHECKPOINT_M20:
+    if resolved_mode == LIVE_MODE_OPSI_D_ONLY and checkpoint_tag != LIVE_ALERT_CHECKPOINT_G1:
         return LivePortfolioEvaluationResult(
             const_id=cid,
             checkpoint_tag=checkpoint_tag,
@@ -1980,40 +2404,78 @@ def evaluate_live_alert_portfolio(
             decision=PORTFOLIO_DECISION_NO_SIGNAL,
         )
 
-    features = derive_live_checkpoint_features(
-        match=match,
-        checkpoint_tag=checkpoint_tag,
-        snapshots=snapshots,
-        goal_events=goal_events,
-        tracking_state=tracking_state,
-        existing_rule_evaluations=existing_rule_evaluations,
-        prematch_context=prematch_context,
-        prior_live_m20_alert=prior_live_m20_alert,
-    )
-    if features is None:
-        return LivePortfolioEvaluationResult(
-            const_id=cid,
-            checkpoint_tag=checkpoint_tag,
-            mode=resolved_mode,
-            decision=PORTFOLIO_DECISION_NO_SIGNAL,
-        )
-
-    antis = detect_live_anti_signal_avoid_sides(features, snapshots=snapshots)
     triggered: List[RuleSignal] = []
+    features: Optional[Dict[str, Any]] = None
 
-    if checkpoint_tag == LIVE_ALERT_CHECKPOINT_M20:
-        if resolved_mode == LIVE_MODE_OPSI_B_AND_D:
-            sig_m03 = evaluate_live_m03(features, snapshots=snapshots, anti_signals=antis)
-            if sig_m03 is not None:
-                triggered.append(sig_m03)
-    elif checkpoint_tag == LIVE_ALERT_CHECKPOINT_G1:
-        sig_s06 = evaluate_live_s06(features, anti_signals=antis)
-        if sig_s06 is not None:
-            triggered.append(sig_s06)
-        if resolved_mode == LIVE_MODE_OPSI_B_AND_D:
+    if checkpoint_tag == LIVE_ALERT_CHECKPOINT_G1:
+        features = derive_live_checkpoint_features(
+            match=match,
+            checkpoint_tag=checkpoint_tag,
+            snapshots=snapshots,
+            goal_events=goal_events,
+            tracking_state=tracking_state,
+            existing_rule_evaluations=existing_rule_evaluations,
+            prematch_context=prematch_context,
+            prior_live_m20_alert=prior_live_m20_alert,
+        )
+        if features is None:
+            return LivePortfolioEvaluationResult(
+                const_id=cid,
+                checkpoint_tag=checkpoint_tag,
+                mode=resolved_mode,
+                decision=PORTFOLIO_DECISION_NO_SIGNAL,
+            )
+        antis = detect_live_anti_signal_avoid_sides(features, snapshots=snapshots)
+        if resolved_mode == LIVE_MODE_OPSI_D_ONLY:
+            sig_s06 = evaluate_live_s06(features, anti_signals=antis)
+            if sig_s06 is not None:
+                triggered.append(sig_s06)
+        else:
             sig_m02 = evaluate_live_m02(features, anti_signals=antis)
             if sig_m02 is not None:
                 triggered.append(sig_m02)
+    elif checkpoint_tag == LIVE_ALERT_CHECKPOINT_G2_P10:
+        features = derive_live_segment_features(
+            match=match,
+            from_tag=LIVE_ALERT_CHECKPOINT_G2_INSTANT,
+            to_tag=LIVE_ALERT_CHECKPOINT_G2_P10,
+            snapshots=snapshots,
+            goal_events=goal_events,
+            tracking_state=tracking_state,
+            existing_rule_evaluations=existing_rule_evaluations,
+            prematch_context=prematch_context,
+        )
+        if features is None:
+            return LivePortfolioEvaluationResult(
+                const_id=cid,
+                checkpoint_tag=checkpoint_tag,
+                mode=resolved_mode,
+                decision=PORTFOLIO_DECISION_NO_SIGNAL,
+            )
+        sig_e02 = evaluate_live_e02(features)
+        if sig_e02 is not None:
+            triggered.append(sig_e02)
+    elif checkpoint_tag == LIVE_ALERT_CHECKPOINT_M50:
+        features = derive_live_segment_features(
+            match=match,
+            from_tag=LIVE_ALERT_CHECKPOINT_HT,
+            to_tag=LIVE_ALERT_CHECKPOINT_M50,
+            snapshots=snapshots,
+            goal_events=goal_events,
+            tracking_state=tracking_state,
+            existing_rule_evaluations=existing_rule_evaluations,
+            prematch_context=prematch_context,
+        )
+        if features is None:
+            return LivePortfolioEvaluationResult(
+                const_id=cid,
+                checkpoint_tag=checkpoint_tag,
+                mode=resolved_mode,
+                decision=PORTFOLIO_DECISION_NO_SIGNAL,
+            )
+        sig_e04 = evaluate_live_e04(features)
+        if sig_e04 is not None:
+            triggered.append(sig_e04)
 
     return resolve_live_checkpoint_portfolio(
         signals=triggered,
@@ -2021,7 +2483,7 @@ def evaluate_live_alert_portfolio(
         checkpoint_tag=checkpoint_tag,
         mode=resolved_mode,
         features=features,
-        prior_live_m20_alert=features.get("prior_live_m20_alert"),
+        prior_live_m20_alert=features.get("prior_live_m20_alert") if features else None,
     )
 
 

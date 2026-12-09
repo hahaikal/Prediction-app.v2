@@ -41,6 +41,8 @@ from src.rules.live_alert_rules import (
     LIVE_MODE_OPSI_B_AND_D,
     OPTION_OPSI_B,
     OPTION_OPSI_D,
+    RULE_NAME_LIVE_E02,
+    RULE_NAME_LIVE_E04,
     RULE_NAME_LIVE_M02,
     RULE_NAME_LIVE_M03,
     RULE_NAME_LIVE_S06,
@@ -55,7 +57,9 @@ from src.rules.prematch_alert_rules import (
     CAUTION_EQUAL_SYM_TRIGGER,
     CAUTION_SHIFT_REBOUND_WHIPSAW,
     PORTFOLIO_DECISION_SAME_SIDE_CONFLUENCE,
+    PREMATCH_ALERT_TRIGGER_CHECKPOINT,
     RULE_NAME_SNIPER_TB02_TB01,
+    RULE_NAME_V3_OVR_E6,
     TIER_BADGE_MAIN_STAR,
     PortfolioEvaluationResult,
     compute_picked_side_handicap,
@@ -68,6 +72,7 @@ MAX_TELEGRAM_HTML_LENGTH: int = 4096
 MAX_HTTP_TIMEOUT_SEC: float = 8.0
 MAX_RETRY_DELAY_SEC: float = 1.5
 TELEGRAM_API_BASE_URL: str = "https://api.telegram.org"
+TELEGRAM_CARD_BORDER: str = "++++++++++++++++++++++++++++++++++++++++++++++++++"
 
 _ALLOWED_TELEGRAM_HTML_TAGS: frozenset[str] = frozenset(
     {"b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "code", "pre", "a"}
@@ -218,13 +223,151 @@ def validate_telegram_html(html_message: str) -> None:
 # =============================================================================
 
 
+def _format_rule_parts(signals: Sequence[Any]) -> List[str]:
+    parts: List[str] = []
+    for sig in signals:
+        subs = sig.analysis_factors.get("sub_triggers") or []
+        if subs:
+            parts.append(f"{sig.rule_name}[{'+'.join(str(x) for x in subs)}]")
+        else:
+            parts.append(str(sig.rule_name))
+    return parts
+
+
+def _build_compact_alert_lines(
+    *,
+    is_live: bool,
+    is_test_alert: bool,
+    tier_badge: str,
+    league_display: str,
+    home_raw: str,
+    away_raw: str,
+    ko_str: str,
+    picked_team_raw: str,
+    picked_hdp: float,
+    odds_trig: float,
+    checkpoint_tag: str,
+    base_rules: Sequence[str],
+    zeus_support: Optional[Mapping[str, Any]],
+    zeus_support_signals: Sequence[Any],
+    guardrail_lines: Sequence[str],
+    hist_ref: Mapping[str, Any],
+    dataset_label: str,
+    caution_lines: Sequence[str] = (),
+    status_live_str: Optional[str] = None,
+    wait_floor_odds: Optional[float] = None,
+) -> List[str]:
+    """Render shared compact bordered Telegram card lines for both Pre-Match and Live."""
+    lines: List[str] = [TELEGRAM_CARD_BORDER]
+    if is_test_alert:
+        lines.append(
+            "🧪 <b>[PESAN UJI COBA LIVE / TEST ALERT]</b>"
+            if is_live
+            else "🧪 <b>[PESAN UJI COBA / TEST ALERT]</b>"
+        )
+
+    phase_header = "🔴 <b>LIVE</b>" if is_live else "⚽ <b>PRE-MATCH</b>"
+    lines.append(phase_header)
+
+    z_confirmed = isinstance(zeus_support, Mapping) and bool(zeus_support.get("confirmed"))
+    if z_confirmed:
+        mode_badge = "⚡ <b>DOUBLE SUPPORT (1xBET + ZEUS)</b>"
+    else:
+        mode_badge = "<code>TUNGGAL (1xBET)</code>"
+    lines.append(f"<b>Tier:</b> <code>{_esc(tier_badge)}</code> | {mode_badge}")
+
+    lines.append("")
+    lines.append(f"<b>Liga:</b> {_esc(league_display)}")
+    lines.append(f"<b>Laga:</b> <b>{_esc(home_raw)}</b> vs <b>{_esc(away_raw)}</b>")
+    if is_live and status_live_str:
+        lines.append(f"<b>Status Live:</b> {status_live_str}")
+    lines.append(f"<b>Kickoff:</b> <code>{_esc(ko_str)} WIB</code>")
+
+    lines.append("")
+    if wait_floor_odds is not None:
+        lines.append(
+            f"<b>Pilihan:</b> ⏸️ TUNGGU ODDS &gt;= <b>{wait_floor_odds:.2f}</b> — "
+            f"FOLLOW <b>{_esc(picked_team_raw)} ({_fmt_signed_hdp(picked_hdp)})</b> "
+            f"@ <b>{odds_trig:.3f}</b> <i>({_esc(checkpoint_tag)})</i>"
+        )
+    else:
+        lines.append(
+            f"<b>Pilihan:</b> FOLLOW <b>{_esc(picked_team_raw)} ({_fmt_signed_hdp(picked_hdp)})</b> "
+            f"@ <b>{odds_trig:.3f}</b> <i>({_esc(checkpoint_tag)})</i>"
+        )
+
+    lines.append("")
+    lines.append("🛡️ <b>Pagar Harga Eksekusi / Rule</b>")
+    rule_line = f"• <b>Rule:</b> <code>{_esc(' + '.join(base_rules))}</code>"
+    if z_confirmed and zeus_support_signals:
+        z_names = [str(s.rule_name) for s in zeus_support_signals]
+        z_reasons = [str(r) for r in (zeus_support.get("reasons") or [])]
+        reason_part = f" (<code>{_esc(', '.join(z_reasons))}</code>)" if z_reasons else ""
+        rule_line += f" | <b>Zeus:</b> <code>{_esc(' + '.join(z_names))}</code>{reason_part}"
+    lines.append(rule_line)
+    lines.extend(guardrail_lines)
+
+    if z_confirmed and zeus_support is not None:
+        z_line = zeus_support.get("zeus_main_line_home")
+        z_odds = zeus_support.get("zeus_odds_picked")
+        ox_odds = zeus_support.get("ox_odds_picked")
+        if z_line is not None and z_odds is not None and ox_odds is not None:
+            lines.append(
+                f"• <b>Zeus Quote:</b> Home <code>{_fmt_signed_hdp(z_line)}</code> | "
+                f"Odds <code>{float(z_odds):.3f}</code> (vs 1xBet <code>{float(ox_odds):.3f}</code>)"
+            )
+
+    lines.extend(caution_lines)
+
+    eff_wr = hist_ref.get("eff_wr_all_pct", hist_ref.get("eff_wr_v1_v4_pct"))
+    n_dec = hist_ref.get("n_decided_all", hist_ref.get("n_decided_v1_v4"))
+    roi_pct = hist_ref.get("roi_all_pct", hist_ref.get("roi_v1_v4_pct"))
+    ci = hist_ref.get("wilson_95_ci_all_pct") or hist_ref.get("wilson_95_ci_v1_v4_pct") or [None, None]
+    if eff_wr is not None and n_dec is not None and roi_pct is not None and ci[0] is not None:
+        lines.append("")
+        lines.append(
+            f"📊 <b>Ref Historis ({_esc(dataset_label)}):</b> EffWR <b>{float(eff_wr):.2f}%</b> "
+            f"(n={int(n_dec)}, ROI <code>{float(roi_pct):+.2f}%</code>, "
+            f"95% CI <code>[{float(ci[0]):.2f}%, {float(ci[1]):.2f}%]</code>)"
+        )
+        sub_bits: List[str] = []
+        ho = hist_ref.get("holdout_oos") or {}
+        if ho.get("eff_wr_pct") is not None and ho.get("n_decided") is not None:
+            sub_bits.append(
+                f"Holdout OOS: <b>{float(ho['eff_wr_pct']):.2f}%</b> "
+                f"(n={int(ho['n_decided'])}, ROI <code>{float(ho.get('roi_pct') or 0.0):+.2f}%</code>)"
+            )
+        pure = hist_ref.get("pure_post_v4_oos") or hist_ref.get("pure_post_v3_oos") or {}
+        if pure.get("eff_wr_pct") is not None and pure.get("n_decided") is not None:
+            sub_bits.append(
+                f"Pure New OOS: <b>{float(pure['eff_wr_pct']):.2f}%</b> "
+                f"(n={int(pure['n_decided'])}, ROI <code>{float(pure.get('roi_pct') or 0.0):+.2f}%</code>)"
+            )
+        reg_le = hist_ref.get("le_plus_050") or {}
+        reg_ge = hist_ref.get("ge_plus_075") or {}
+        if reg_le.get("eff_wr_pct") is not None:
+            ge_txt = (
+                f"{float(reg_ge['eff_wr_pct']):.2f}%"
+                if reg_ge.get("eff_wr_pct") is not None
+                else "-"
+            )
+            sub_bits.append(
+                f"Rezim &lt;=+0.50: <b>{float(reg_le['eff_wr_pct']):.2f}%</b> | &gt;=+0.75: <b>{ge_txt}</b>"
+            )
+        if sub_bits:
+            lines.append("   ↳ " + " | ".join(sub_bits))
+
+    lines.append(TELEGRAM_CARD_BORDER)
+    return lines
+
+
 def _render_card_with_field_limit(
     portfolio: PortfolioEvaluationResult,
     *,
     is_test_alert: bool,
     max_field_chars: int,
 ) -> str:
-    """Render Indonesian HTML card with bounded dynamic text field lengths."""
+    """Render Indonesian Pre-Match HTML card with bounded dynamic text field lengths."""
     if not portfolio.should_send_telegram or portfolio.primary_signal is None:
         raise ValueError(
             f"Cannot render Telegram alert card for non-sendable decision={portfolio.decision!r}"
@@ -240,8 +383,6 @@ def _render_card_with_field_limit(
 
     side = str(portfolio.predicted_side or primary.predicted_side).lower()
     picked_team_raw = home_raw if side == "home" else away_raw
-    side_label = "Home" if side == "home" else "Away"
-    opp_label = "Away" if side == "home" else "Home"
 
     picked_hdp = (
         portfolio.picked_side_handicap
@@ -258,156 +399,54 @@ def _render_card_with_field_limit(
         if portfolio.odds_at_trigger is not None
         else primary.odds_at_trigger
     )
-
-    main_10m = factors.get("pre_10m_main_line_home")
-    bal_10m = str(factors.get("pre_10m_main_balance_label") or "-")
     main_path = str(factors.get("main_line_path") or "-")
 
-    ko_str, day_id = _format_kickoff_wib_display(
+    ko_str, _ = _format_kickoff_wib_display(
         kickoff_wib=factors.get("kickoff_wib"),
         kickoff_ts=factors.get("kickoff_ts"),
         weekday_wib_id=factors.get("weekday_wib_id"),
     )
-    day_type = str(factors.get("day_type") or "-")
-    day_type_id = "Akhir Pekan" if day_type == "weekend" else ("Hari Kerja" if day_type == "normal_day" else day_type)
 
-    traj_pick = factors.get("odds_trajectory_picked") or {}
-    traj_opp = factors.get("odds_trajectory_opp") or {}
-    o5 = float(traj_pick.get("5h") or 0.0)
-    o1 = float(traj_pick.get("1h") or 0.0)
-    o30 = traj_pick.get("30m")
-    o10 = float(traj_pick.get("10m") or odds_10m)
-
-    u5 = float(traj_opp.get("5h") or 0.0)
-    u1 = float(traj_opp.get("1h") or 0.0)
-    u10 = float(traj_opp.get("10m") or 0.0)
-
-    d1 = float(factors.get("delta_5h_1h_picked") or 0.0)
-    d2 = float(factors.get("delta_1h_10m_picked") or 0.0)
-    dc = float(factors.get("delta_5h_10m_picked") or 0.0)
-    opp_rise_cum = float(factors.get("delta_opp_rise_5h_10m") or 0.0)
-    trig_pat = str(factors.get("drop_rise_pattern_trigger") or "-")
-
-    m5 = factors.get("margin_pct_5h")
-    m10 = factors.get("margin_pct_10m")
-    dm_cum = factors.get("margin_delta_pp_cum")
-
-    tier_badge = portfolio.tier_badge or str(factors.get("tier_label") or TIER_BADGE_MAIN_STAR)
-
-    lines: List[str] = []
-    if is_test_alert:
-        lines.append("🧪 <b>[PESAN UJI COBA / TEST ALERT]</b>")
-
-    if portfolio.decision == PORTFOLIO_DECISION_SAME_SIDE_CONFLUENCE:
-        conf_title = (
-            "DOUBLE CONFLUENCE" if len(portfolio.signals) == 2 else "TRIPLE CONFLUENCE"
-        )
-        lines.append(f"✨ <b>SINYAL PRE-MATCH (H-10M) — {conf_title}</b>")
-    elif primary.rule_name == RULE_NAME_SNIPER_TB02_TB01:
-        lines.append("🔥 <b>SINYAL PRE-MATCH (H-10M) — SNIPER</b>")
-    else:
-        lines.append("⭐ <b>SINYAL PRE-MATCH (H-10M) — UTAMA</b>")
-
-    lines.append(f"🏷️ <b>Tier:</b> <code>{_esc(tier_badge)}</code>")
-    if portfolio.experimental_warning:
-        lines.append("⚠️ <b>Label:</b> <code>[EXPERIMENTAL - LOW SAMPLE]</code>")
-
-    lines.append("")
     league_display = (
-        f"{country_raw} — {league_raw}"
+        f"{country_raw}. {league_raw}"
         if country_raw and country_raw.lower() not in league_raw.lower()
         else league_raw
     )
-    lines.append(f"🏆 <b>Liga:</b> {_esc(league_display)}")
-    lines.append(f"⚽ <b>Laga:</b> <b>{_esc(home_raw)}</b> vs <b>{_esc(away_raw)}</b>")
-    lines.append(
-        f"🕒 <b>Kickoff:</b> <code>{_esc(ko_str)}</code> WIB "
-        f"({_esc(day_id)} · {_esc(day_type_id)} <code>{_esc(day_type)}</code>) | "
-        f"ID: <code>{int(portfolio.const_id)}</code>"
-    )
-
-    lines.append("")
-    lines.append(
-        f"🎯 <b>Pilihan:</b> FOLLOW <b>{_esc(picked_team_raw)} ({_fmt_signed_hdp(picked_hdp)})</b> "
-        f"@ <b>{odds_10m:.3f}</b> <i>(PRE_10M)</i>"
-    )
-    if main_10m is not None and abs(float(main_10m) - float(line_home)) > 1e-9:
-        lines.append(
-            f"📏 <b>Line Sinyal:</b> Home <code>{_fmt_signed_hdp(line_home)}</code> "
-            f"| <b>Main 10M:</b> Home <code>{_fmt_signed_hdp(float(main_10m))}</code> "
-            f"(<code>{_esc(bal_10m)}</code>)"
-        )
-    else:
-        lines.append(
-            f"📏 <b>Main Line 10M:</b> Home <code>{_fmt_signed_hdp(float(main_10m) if main_10m is not None else line_home)}</code> "
-            f"(<code>{_esc(bal_10m)}</code>)"
-        )
-    lines.append(f"🧭 <b>Jalur Main Line (5H-&gt;1H-&gt;10M):</b> <code>{_esc(main_path)}</code>")
-
-    lines.append("")
-    o30_str = f" <i>(30M: {float(o30):.3f})</i>" if o30 is not None else ""
-    lines.append(
-        f"📉 <b>Odds {side_label} (5H-&gt;1H-&gt;10M):</b> "
-        f"<code>{o5:.3f} -&gt; {o1:.3f} -&gt; {o10:.3f}</code>{o30_str}"
-    )
-    lines.append(
-        f"   ↳ Δ Turun: Seg1 <code>{d1:+.3f}</code> | Seg2 <code>{d2:+.3f}</code> | Total <code>{dc:+.3f}</code>"
-    )
-    lines.append(
-        f"📈 <b>Odds {opp_label} (Lawan):</b> "
-        f"<code>{u5:.3f} -&gt; {u1:.3f} -&gt; {u10:.3f}</code> "
-        f"(Naik: <code>{opp_rise_cum:+.3f}</code> | Pola: <code>{_esc(trig_pat)}</code>)"
-    )
-    if m5 is not None and m10 is not None and dm_cum is not None:
-        lines.append(
-            f"⚖️ <b>Margin Bandar:</b> <code>{float(m5):.2f}% -&gt; {float(m10):.2f}%</code> "
-            f"(<code>{float(dm_cum):+.2f} pp</code>)"
-        )
-
-    rule_parts: List[str] = []
-    for sig in portfolio.signals:
-        subs = sig.analysis_factors.get("sub_triggers") or []
-        if subs:
-            rule_parts.append(f"{sig.rule_name}[{'+'.join(str(x) for x in subs)}]")
-        else:
-            rule_parts.append(sig.rule_name)
-
-    lines.append("")
-    lines.append(f"📋 <b>Aturan Aktif:</b> <code>{_esc(' + '.join(rule_parts))}</code>")
-
-    hist = portfolio.historical_reference or factors.get("historical_reference") or {}
-    eff_wr = hist.get("eff_wr_v1_v4_pct")
-    n_dec = hist.get("n_decided_v1_v4")
-    roi_pct = hist.get("roi_v1_v4_pct")
-    ci = hist.get("wilson_95_ci_v1_v4_pct") or [None, None]
-    if eff_wr is not None and n_dec is not None and roi_pct is not None and ci[0] is not None:
-        lines.append(
-            f"📊 <b>Ref Historis (ALL v1..v4):</b> EffWR <b>{float(eff_wr):.2f}%</b> "
-            f"(n={int(n_dec)}, ROI <code>{float(roi_pct):+.2f}%</code>) | "
-            f"95% CI: <code>[{float(ci[0]):.2f}%, {float(ci[1]):.2f}%]</code>"
-        )
-    note_id = hist.get("note_id")
-    if note_id:
-        lines.append(f"ℹ️ <i>{_esc(_truncate_plain(note_id, max_field_chars * 2))}</i>")
-
+    tier_badge = portfolio.tier_badge or str(factors.get("tier_label") or TIER_BADGE_MAIN_STAR)
+    min_pm_odds = round(max(1.60, odds_10m - 0.08), 2)
+    guardrail_lines = [
+        f"• <b>Pagar Harga:</b> Ambil ideal <code>{_fmt_signed_hdp(picked_hdp)}</code> @ &gt;= <code>{min_pm_odds:.2f}</code> | "
+        f"Jalur Main (5H-&gt;1H-&gt;10M): <code>{_esc(main_path)}</code> | Line Trigger Home: <code>{_fmt_signed_hdp(line_home)}</code>"
+    ]
+    caution_lines: List[str] = []
     if portfolio.shift_rebound_whipsaw_caution or (
         CAUTION_SHIFT_REBOUND_WHIPSAW in portfolio.advisory_cautions
     ):
-        lines.append(
-            f"🚨 <b>Peringatan:</b> <code>{CAUTION_SHIFT_REBOUND_WHIPSAW}</code> — "
-            "Main line sempat bergeser lalu berbalik ke posisi awal pada H-10M (risiko whipsaw)."
-        )
-    if CAUTION_BALANCED_FLAT_VIG in portfolio.advisory_cautions:
-        lines.append(
-            f"💡 <b>Catatan:</b> <code>{CAUTION_BALANCED_FLAT_VIG}</code> — "
-            "Pasar balanced tanpa kompresi vig &lt;-0.50 pp."
-        )
-    if CAUTION_EQUAL_SYM_TRIGGER in portfolio.advisory_cautions:
-        lines.append(
-            f"💡 <b>Catatan:</b> <code>{CAUTION_EQUAL_SYM_TRIGGER}</code> — "
-            "Segmen pemicu simetris (|Δnaik - Δturun| &lt;= 0.01)."
+        caution_lines.append(
+            f"• 🚨 <b>Whipsaw:</b> <code>{CAUTION_SHIFT_REBOUND_WHIPSAW}</code> (line sempat bergeser &amp; berbalik)."
         )
 
+    hist = portfolio.historical_reference or factors.get("historical_reference") or {}
+    lines = _build_compact_alert_lines(
+        is_live=False,
+        is_test_alert=is_test_alert,
+        tier_badge=tier_badge,
+        league_display=league_display,
+        home_raw=home_raw,
+        away_raw=away_raw,
+        ko_str=ko_str,
+        picked_team_raw=picked_team_raw,
+        picked_hdp=picked_hdp,
+        odds_trig=odds_10m,
+        checkpoint_tag=PREMATCH_ALERT_TRIGGER_CHECKPOINT,
+        base_rules=_format_rule_parts(portfolio.signals),
+        zeus_support=portfolio.zeus_support,
+        zeus_support_signals=portfolio.zeus_support_signals,
+        guardrail_lines=guardrail_lines,
+        hist_ref=hist,
+        dataset_label="ALL N=2.838",
+        caution_lines=caution_lines,
+    )
     return "\n".join(lines)
 
 
@@ -450,7 +489,7 @@ def _render_live_card_with_field_limit(
     is_test_alert: bool,
     max_field_chars: int,
 ) -> str:
-    """Render Indonesian HTML card for Live Opsi B & Opsi D with bounded field lengths."""
+    """Render compact bordered Indonesian Live Telegram HTML card."""
     if not portfolio.should_send_telegram or portfolio.primary_signal is None:
         raise ValueError(
             f"Cannot render Live Telegram alert card for non-sendable decision={portfolio.decision!r}"
@@ -495,279 +534,69 @@ def _render_live_card_with_field_limit(
     match_min = portfolio.match_minute if portfolio.match_minute is not None else factors.get("match_minute")
     min_disp = f"{int(match_min)}'" if match_min is not None else "Live"
 
-    ko_str, day_id = _format_kickoff_wib_display(
+    ko_str, _ = _format_kickoff_wib_display(
         kickoff_wib=factors.get("kickoff_wib"),
         kickoff_ts=factors.get("kickoff_ts"),
         weekday_wib_id=factors.get("weekday_wib_id"),
     )
-    day_type = str(factors.get("day_type") or "-")
-    day_type_id = (
-        "Akhir Pekan"
-        if day_type == "weekend"
-        else ("Hari Kerja" if day_type == "normal_day" else day_type)
-    )
 
-    has_s06 = RULE_NAME_LIVE_S06 in portfolio.triggered_rules
-    matched_options = list(
-        portfolio.matched_options
-        or ([OPTION_OPSI_D, OPTION_OPSI_B] if has_s06 else [OPTION_OPSI_B])
-    )
-    is_confluence = portfolio.decision == PORTFOLIO_DECISION_SAME_SIDE_CONFLUENCE
-
-    lines: List[str] = []
-    if is_test_alert:
-        lines.append("🧪 <b>[PESAN UJI COBA LIVE / TEST ALERT]</b>")
-
-    # Block 1: Header, Option Badge, Tier, & Honest QA Label
-    if is_confluence:
-        lines.append(
-            f"✨ <b>LIVE DOUBLE CONFLUENCE [OPSI D &amp; B]</b> 💎 "
-            f"<i>({_esc(cp_tag)} · {_esc(min_disp)})</i>"
-        )
-    elif has_s06:
-        lines.append(
-            f"💎 <b>LIVE ULTRA-SNIPER [OPSI D &amp; B] — BUY THE DIP "
-            f"({_esc(cp_tag)} · {_esc(min_disp)})</b>"
-        )
-    elif primary.rule_name == RULE_NAME_LIVE_M03:
-        lines.append(
-            f"🔥 <b>LIVE ELITE SNIPER [OPSI B] — FADE DISLOKASI "
-            f"({_esc(cp_tag)} · {_esc(min_disp)})</b>"
-        )
-    else:
-        lines.append(
-            f"🔥 <b>LIVE ELITE SNIPER [OPSI B] — FADE DISLOKASI PASCA-GOL "
-            f"({_esc(cp_tag)} · {_esc(min_disp)})</b>"
-        )
-
-    tier_badge = portfolio.tier_badge or str(factors.get("tier_label") or primary.rule_name)
-    lines.append(f"🏷️ <b>Tier:</b> <code>{_esc(tier_badge)}</code>")
-
-    label_tags: List[str] = []
-    if is_confluence:
-        label_tags.extend(["LOW SAMPLE", "CONFLUENCE N=2", "LATENCY SENSITIVE POST-GOAL"])
-    elif has_s06:
-        label_tags.append("LOW SAMPLE")
-        if portfolio.sub_triggers:
-            label_tags.append("REFINED FILTER")
-        label_tags.append("LATENCY SENSITIVE POST-GOAL")
-    elif primary.rule_name == RULE_NAME_LIVE_M03:
-        label_tags.extend(["REFINED FILTER", "EXPLORATORY DATA-MINED", "HUMAN-STABLE"])
-    else:
-        label_tags.extend(
-            ["LOW SAMPLE OOS", "REFINED FILTER", "EXPLORATORY DATA-MINED", "LATENCY SENSITIVE POST-GOAL"]
-        )
-    lines.append(f"⚠️ <b>Label:</b> <code>[{_esc(' · '.join(label_tags))}]</code>")
-
-    # Block 2: Match Identity & Live Status
-    lines.append("")
     league_display = (
-        f"{country_raw} — {league_raw}"
+        f"{country_raw}. {league_raw}"
         if country_raw and country_raw.lower() not in league_raw.lower()
         else league_raw
     )
-    lines.append(f"🏆 <b>Liga:</b> {_esc(league_display)}")
-    lines.append(f"⚽ <b>Laga:</b> <b>{_esc(home_raw)}</b> vs <b>{_esc(away_raw)}</b>")
-    lines.append(
-        f"⏱️ <b>Status Live:</b> Skor <b>{sh}-{sa}</b> (Menit <code>{_esc(min_disp)}</code>) | "
-        f"ID: <code>{int(portfolio.const_id)}</code>"
-    )
-    lines.append(
-        f"🕒 <b>Kickoff:</b> <code>{_esc(ko_str)}</code> WIB "
-        f"({_esc(day_id)} · {_esc(day_type_id)} <code>{_esc(day_type)}</code>)"
-    )
+    tier_badge = portfolio.tier_badge or str(factors.get("tier_label") or primary.rule_name)
+    status_live_str = f"Skor <b>{sh}-{sa}</b> (Menit <code>{_esc(min_disp)}</code>)"
 
-    # Block 3: Pick (or Anti-Contradiction Wait Guard) & Live Line / Dislocation Formula A
-    lines.append("")
-    if guardrails.trigger_below_ideal_floor:
-        lines.append(
-            f"⏸️ <b>Aksi:</b> <b>TUNGGU ODDS NAIK &gt;= {guardrails.min_acceptable_odds:.2f}</b> "
-            f"pada <b>{_esc(picked_team_raw)} ({_fmt_signed_hdp(picked_hdp)})</b> "
-            f"<i>(Trigger @{odds_trig:.3f} sedang di bawah lantai kelayakan "
-            f"{guardrails.min_acceptable_odds:.2f}!)</i>"
+    guardrail_lines = [
+        (
+            f"• <b>Pagar Harga:</b> Ideal (&gt;= <code>{_fmt_signed_hdp(guardrails.picked_side_handicap)}</code>) "
+            f"&gt;= <b>{guardrails.min_acceptable_odds:.2f}</b> | "
+            f"Geser -0.25 (<code>{_fmt_signed_hdp(guardrails.min_acceptable_picked_handicap)}</code>) "
+            f"&gt;= <b>{guardrails.min_odds_at_min_line:.2f}</b> | "
+            f"🛑 Stop &lt;= <code>{_fmt_signed_hdp(guardrails.hard_stop_picked_handicap)}</code>"
         )
-    else:
-        lines.append(
-            f"🎯 <b>Pilihan:</b> FOLLOW <b>{_esc(picked_team_raw)} ({_fmt_signed_hdp(picked_hdp)})</b> "
-            f"@ <b>{odds_trig:.3f}</b> <i>({_esc(cp_tag)})</i>"
-        )
+    ]
 
-    market_source = str(factors.get("market_source") or "std_hdp")
-    margin_pct = factors.get("live_margin_pct")
-    margin_tier = str(factors.get("live_margin_tier") or "-")
-    pre10_line = factors.get("pre_10m_main_line_home")
-    pre10_bal = str(factors.get("pre_10m_main_balance_label") or "-")
-    margin_str = f"{float(margin_pct):.2f}%" if margin_pct is not None else "-"
-    lines.append(
-        f"📏 <b>Line Live:</b> Home <code>{_fmt_signed_hdp(line_home)}</code> "
-        f"(<code>{_esc(market_source)}</code> · vig <code>{_esc(margin_str)} [{_esc(margin_tier)}]</code>) | "
-        f"<b>Main 10M:</b> Home <code>{_fmt_signed_hdp(pre10_line)}</code> (<code>{_esc(pre10_bal)}</code>)"
-    )
-
-    l_rem = factors.get("live_rest_of_match_line_home")
-    l_exp = factors.get("expected_rem_line_linear_home")
-    disloc_h = factors.get("line_dislocation_home")
-    tau = factors.get("rem_time_fraction")
-    if l_rem is not None and l_exp is not None and disloc_h is not None and tau is not None:
-        lines.append(
-            f"📐 <b>Dislokasi Formula A:</b> RoM <code>{_fmt_signed_4dp(l_rem)}</code> vs "
-            f"Exp <code>{_fmt_signed_4dp(l_exp)}</code> "
-            f"(ΔDisloc Home: <code>{_fmt_signed_4dp(disloc_h)}</code> | τ=<code>{float(tau):.4f}</code>)"
-        )
-    elif l_rem is not None and tau is not None:
-        lines.append(
-            f"📐 <b>Dislokasi Formula A:</b> RoM <code>{_fmt_signed_4dp(l_rem)}</code> "
-            f"(PRE_10M tidak tersedia | τ=<code>{float(tau):.4f}</code>)"
-        )
-
-    # Block 4: 3-Zone Execution Price Guardrails
-    lines.append("")
-    lines.append("🛡️ <b>Pagar Harga Eksekusi (Wajib Disiplin):</b>")
-    lines.append(
-        f"   • <b>Zona Ideal (Line &gt;= {_fmt_signed_hdp(guardrails.picked_side_handicap)}):</b> "
-        f"Ambil jika odds <b>&gt;= {guardrails.min_acceptable_odds:.2f}</b>"
-    )
-    lines.append(
-        f"   • <b>Batas Geser -0.25 (Line {_fmt_signed_hdp(guardrails.min_acceptable_picked_handicap)}):</b> "
-        f"Hanya ambil jika kompensasi odds <b>&gt;= {guardrails.min_odds_at_min_line:.2f}</b>"
-    )
-    lines.append(
-        f"   • 🛑 <b>HARD STOP (JANGAN AMBIL):</b> Jika line "
-        f"<b>&lt;= {_fmt_signed_hdp(guardrails.hard_stop_picked_handicap)}</b> "
-        f"(geser &gt;= 0.50 bola) ATAU odds di bawah batas zona!"
-    )
-
-    # Block 5: Continuity Blocks (`PRE_10M` & `LIVE_M20`)
-    pm_ctx = portfolio.prematch_alert_context or {}
-    pm_rules = [str(r) for r in (pm_ctx.get("rules") or factors.get("prematch_alert_rules") or []) if r]
-    pm_rules_str = " + ".join(pm_rules) if pm_rules else "PRE_10M"
-    pm_side = pm_ctx.get("side") or factors.get("prematch_alert_side")
-    pm_side_label = "Home" if pm_side == "home" else ("Away" if pm_side == "away" else "-")
-    pm_line_h = pm_ctx.get("line_at_trigger_home")
-    if pm_line_h is None:
-        pm_line_h = factors.get("prematch_line_at_trigger_home")
-    pm_picked_hdp = (
-        compute_picked_side_handicap(float(pm_line_h), str(pm_side))
-        if pm_line_h is not None and pm_side in ("home", "away")
-        else None
-    )
-
-    continuity_lines: List[str] = []
-    if portfolio.prematch_continuity == "SAME_SIDE_BUY_THE_DIP":
-        hdp_bit = f" <code>{_fmt_signed_hdp(pm_picked_hdp)}</code>" if pm_picked_hdp is not None else ""
-        continuity_lines.append(
-            f"🔗 <b>Konteks Pre-Match (H-10M):</b> Searah <code>{_esc(pm_rules_str)}</code> "
-            f"({pm_side_label}{hdp_bit}) -&gt; Tertinggal <code>{sh}-{sa}</code> (Buy the Dip)"
-        )
-    elif portfolio.prematch_continuity == "SAME_SIDE":
-        continuity_lines.append(
-            f"🔗 <b>Konteks Pre-Match (H-10M):</b> Searah sinyal <code>{_esc(pm_rules_str)}</code> "
-            f"({pm_side_label})"
-        )
-    elif (
-        portfolio.prematch_continuity == "OPPOSITE_SIDE"
-        or CAUTION_OPPOSITE_TO_PREMATCH_ALERT in portfolio.advisory_cautions
+    caution_lines: List[str] = []
+    if portfolio.prematch_continuity == "OPPOSITE_SIDE" or (
+        CAUTION_OPPOSITE_TO_PREMATCH_ALERT in portfolio.advisory_cautions
     ):
-        continuity_lines.append(
-            f"🚨 <b>PERINGATAN BERLAWANAN ARAH PRE-MATCH ALERT (H-10M):</b> "
-            f"<code>{CAUTION_OPPOSITE_TO_PREMATCH_ALERT}</code> — Sebelumnya "
-            f"<code>{_esc(pm_rules_str)}</code> memilih <b>{_esc(pm_side_label)}</b>; "
-            f"sinyal Live ini mem-fade dislokasi ke arah sebaliknya (kelola eksposur ketat)!"
+        caution_lines.append(
+            f"• ⚠️ <code>{CAUTION_OPPOSITE_TO_PREMATCH_ALERT}</code> (berlawanan arah alert Pre-Match)."
         )
-
-    prior_m20 = portfolio.prior_live_m20_alert
-    if isinstance(prior_m20, Mapping) and prior_m20.get("predicted_side") in ("home", "away"):
-        m20_rules = " + ".join(str(r) for r in (prior_m20.get("rules") or [RULE_NAME_LIVE_M03]))
-        m20_side = str(prior_m20["predicted_side"])
-        m20_side_label = "Home" if m20_side == "home" else "Away"
-        m20_hdp = prior_m20.get("picked_side_handicap")
-        m20_odds = prior_m20.get("odds_at_trigger")
-        m20_price = (
-            f"{m20_side_label} <code>{_fmt_signed_hdp(float(m20_hdp))} @ {float(m20_odds):.3f}</code>"
-            if m20_hdp is not None and m20_odds is not None
-            else m20_side_label
+    if portfolio.prior_live_m20_continuity == "OPPOSITE_SIDE" or (
+        CAUTION_OPPOSITE_TO_PRIOR_M20 in portfolio.advisory_cautions
+    ):
+        caution_lines.append(
+            f"• ⚠️ <code>{CAUTION_OPPOSITE_TO_PRIOR_M20}</code> (berlawanan arah LIVE_M20)."
         )
-        if (
-            portfolio.prior_live_m20_continuity == "OPPOSITE_SIDE"
-            or CAUTION_OPPOSITE_TO_PRIOR_M20 in portfolio.advisory_cautions
-        ):
-            continuity_lines.append(
-                f"⚠️ <b>PERINGATAN PEMBALIKAN ARAH DARI LIVE_M20:</b> "
-                f"<code>{CAUTION_OPPOSITE_TO_PRIOR_M20}</code> — Sebelumnya "
-                f"<code>{_esc(m20_rules)}</code> di <code>{LIVE_ALERT_CHECKPOINT_M20}</code> "
-                f"memilih {m20_price}. <i>Opsi B: JANGAN tambah eksposur baru secara membabi-buta!</i>"
-            )
-        else:
-            continuity_lines.append(
-                f"🔄 <b>Konteks Lintas-Checkpoint (Sinyal ke-2 Searah):</b> Sebelumnya "
-                f"<code>{_esc(m20_rules)}</code> di <code>{LIVE_ALERT_CHECKPOINT_M20}</code> "
-                f"({m20_price}). <i>Opsi B: batasi add-on maks +0.5u (total 1.0u-1.5u/laga); "
-                f"Opsi D: entri pertama penuh (1.0u).</i>"
-            )
-
-    if continuity_lines:
-        lines.append("")
-        lines.extend(continuity_lines)
-
-    # Footer: Active Rules, Matched Options, & Honest Historical Reference
-    rule_parts: List[str] = []
-    for sig in portfolio.signals:
-        subs = sig.analysis_factors.get("sub_triggers") or []
-        if subs:
-            rule_parts.append(f"{sig.rule_name}[{'+'.join(str(x) for x in subs)}]")
-        else:
-            rule_parts.append(sig.rule_name)
-
-    lines.append("")
-    lines.append(
-        f"📋 <b>Aturan Aktif:</b> <code>{_esc(' + '.join(rule_parts))}</code> | "
-        f"<b>Opsi:</b> <code>{_esc(', '.join(matched_options))}</code>"
-    )
 
     hist = portfolio.historical_reference or factors.get("historical_reference") or {}
-    if is_confluence:
-        s06_ref = HISTORICAL_LIVE_RULE_BENCHMARKS[RULE_NAME_LIVE_S06]
-        m02_ref = HISTORICAL_LIVE_RULE_BENCHMARKS[RULE_NAME_LIVE_M02]
-        ci_c = hist.get("wilson_95_ci_all_pct") or [34.24, 100.0]
-        lines.append(
-            f"📊 <b>Ref Historis (ALL N=2.205):</b> Konfluensi <b>{float(hist.get('eff_wr_all_pct', 100.0)):.2f}%</b> "
-            f"(n={int(hist.get('n_decided_all', 2))}, ROI <code>{float(hist.get('roi_all_pct', 89.5)):+.2f}%</code>, "
-            f"95% CI <code>[{float(ci_c[0]):.2f}%, {float(ci_c[1]):.2f}%]</code>)"
-        )
-        lines.append(
-            f"   ↳ S06: ALL <b>{s06_ref['eff_wr_all_pct']:.2f}%</b> (n={s06_ref['n_decided_all']}, "
-            f"Holdout OOS <code>{s06_ref['holdout_oos']['eff_wr_pct']:.2f}%</code>, "
-            f"Pure Post-v3 OOS <code>{s06_ref['pure_post_v3_oos']['eff_wr_pct']:.2f}%</code>) | "
-            f"M02: ALL <b>{m02_ref['eff_wr_all_pct']:.2f}%</b> (n={m02_ref['n_decided_all']}, "
-            f"Holdout OOS <code>{m02_ref['holdout_oos']['eff_wr_pct']:.2f}%</code>, "
-            f"Pure Post-v3 OOS <code>{m02_ref['pure_post_v3_oos']['eff_wr_pct']:.2f}%</code>)"
-        )
-    elif hist:
-        ci = hist.get("wilson_95_ci_all_pct") or [0.0, 0.0]
-        ho = hist.get("holdout_oos") or {}
-        pv3 = hist.get("pure_post_v3_oos") or {}
-        lines.append(
-            f"📊 <b>Ref Historis (ALL N=2.205):</b> EffWR <b>{float(hist.get('eff_wr_all_pct', 0.0)):.2f}%</b> "
-            f"(n={int(hist.get('n_decided_all', 0))}, ROI <code>{float(hist.get('roi_all_pct', 0.0)):+.2f}%</code>, "
-            f"95% CI <code>[{float(ci[0]):.2f}%, {float(ci[1]):.2f}%]</code>)"
-        )
-        oos_line = (
-            f"   ↳ Holdout OOS: <b>{float(ho.get('eff_wr_pct', 0.0)):.2f}%</b> "
-            f"(n={int(ho.get('n_decided', 0))}, ROI <code>{float(ho.get('roi_pct', 0.0)):+.2f}%</code>) | "
-            f"Pure Post-v3 OOS: <b>{float(pv3.get('eff_wr_pct', 0.0)):.2f}%</b> "
-            f"(n={int(pv3.get('n_decided', 0))}, ROI <code>{float(pv3.get('roi_pct', 0.0)):+.2f}%</code>)"
-        )
-        parent_name = hist.get("parent_rule_name")
-        parent_wr = hist.get("parent_eff_wr_all_pct")
-        parent_n = hist.get("parent_n_decided_all")
-        if parent_name and parent_wr is not None and parent_n is not None:
-            oos_line += f" | Induk {_esc(parent_name)}: <b>{float(parent_wr):.2f}%</b> (n={int(parent_n)})"
-        lines.append(oos_line)
-
-    note_id = hist.get("note_id")
-    if note_id:
-        lines.append(f"ℹ️ <i>{_esc(_truncate_plain(note_id, max_field_chars * 2))}</i>")
-
+    lines = _build_compact_alert_lines(
+        is_live=True,
+        is_test_alert=is_test_alert,
+        tier_badge=tier_badge,
+        league_display=league_display,
+        home_raw=home_raw,
+        away_raw=away_raw,
+        ko_str=ko_str,
+        picked_team_raw=picked_team_raw,
+        picked_hdp=picked_hdp,
+        odds_trig=odds_trig,
+        checkpoint_tag=cp_tag,
+        base_rules=_format_rule_parts(portfolio.signals),
+        zeus_support=portfolio.zeus_support,
+        zeus_support_signals=portfolio.zeus_support_signals,
+        guardrail_lines=guardrail_lines,
+        hist_ref=hist,
+        dataset_label="ALL N=2.593",
+        caution_lines=caution_lines,
+        status_live_str=status_live_str,
+        wait_floor_odds=(
+            guardrails.min_acceptable_odds if guardrails.trigger_below_ideal_floor else None
+        ),
+    )
     return "\n".join(lines)
 
 
@@ -1409,8 +1238,8 @@ class TelegramNotifier:
 
 def build_sample_test_portfolio_result() -> PortfolioEvaluationResult:
     """
-    Construct a realistic synthetic 3-point match record that triggers `V3_OVR_E5`
-    (`⭐ UTAMA [SUPER >0.20]`) for `--send-test` verification.
+    Construct a realistic synthetic 3-point match record triggering `V3_OVR_E6`
+    (`PRE_10M`) for `--send-test` verification.
     """
     sample_record: Dict[str, Any] = {
         "const_id": 999000101,
@@ -1418,43 +1247,43 @@ def build_sample_test_portfolio_result() -> PortfolioEvaluationResult:
         "country_name": "England",
         "home_team": "Brighton & Hove Albion",
         "away_team": "Arsenal FC",
-        "kickoff_ts": "2026-11-29T13:00:00+00:00",
+        "kickoff_ts": "2026-12-08T13:00:00+00:00",
         "events_count": 1240,
         "is_comparable_3pt": True,
-        "ref_handicap_line": 0.50,
-        "line_match_category_3pt": "main_shifted_but_L5h_in_all_3",
-        "pre_5h_main_line": 0.50,
-        "pre_1h_main_line": 0.50,
-        "pre_10m_main_line": 0.25,
+        "ref_handicap_line": -0.50,
+        "line_match_category_3pt": "all_same_main",
+        "pre_5h_main_line": -0.50,
+        "pre_1h_main_line": -0.50,
+        "pre_10m_main_line": -0.50,
         "pre_10m_main_balance_label": "balanced",
-        "main_line_path": "+0.50 -> +0.50 -> +0.25",
+        "main_line_path": "-0.50 -> -0.50 -> -0.50",
         "main_line_shift_5h_1h": 0.00,
-        "main_line_shift_1h_10m": -0.25,
-        "main_line_shift_5h_10m": -0.25,
-        "main_line_shift_pattern": "late_shift_only",
-        "odds_home_5h": 1.92,
-        "odds_away_5h": 1.88,
-        "odds_home_1h": 1.90,
-        "odds_away_1h": 1.90,
-        "odds_home_30m": 1.76,
-        "odds_away_30m": 2.06,
-        "odds_home_10m": 1.68,
-        "odds_away_10m": 2.18,
-        "margin_pct_5h": 5.26,
-        "margin_pct_1h": 5.26,
-        "margin_pct_10m": 5.39,
-        "delta_5h_1h_home": 0.02,
-        "delta_5h_1h_away": -0.02,
+        "main_line_shift_1h_10m": 0.00,
+        "main_line_shift_5h_10m": 0.00,
+        "main_line_shift_pattern": "static",
+        "odds_home_5h": 1.84,
+        "odds_away_5h": 1.98,
+        "odds_home_1h": 1.99,
+        "odds_away_1h": 1.82,
+        "odds_home_30m": 2.00,
+        "odds_away_30m": 1.81,
+        "odds_home_10m": 2.01,
+        "odds_away_10m": 1.80,
+        "margin_pct_5h": 4.85,
+        "margin_pct_1h": 5.20,
+        "margin_pct_10m": 5.31,
+        "delta_5h_1h_home": -0.15,
+        "delta_5h_1h_away": 0.16,
         "movement_group_5h_1h": "receiving_drop",
-        "dropped_side_5h_1h": "home",
-        "delta_1h_10m_home": 0.22,
-        "delta_1h_10m_away": -0.28,
+        "dropped_side_5h_1h": "away",
+        "delta_1h_10m_home": -0.02,
+        "delta_1h_10m_away": 0.02,
         "movement_group_1h_10m": "receiving_drop",
-        "dropped_side_1h_10m": "home",
-        "delta_5h_10m_home": 0.24,
-        "delta_5h_10m_away": -0.30,
+        "dropped_side_1h_10m": "away",
+        "delta_5h_10m_home": -0.17,
+        "delta_5h_10m_away": 0.18,
         "movement_group": "receiving_drop",
-        "dropped_side": "home",
+        "dropped_side": "away",
     }
     return evaluate_prematch_alert_portfolio_from_record(sample_record)
 
@@ -1462,26 +1291,25 @@ def build_sample_test_portfolio_result() -> PortfolioEvaluationResult:
 def build_sample_test_live_portfolio_result() -> LivePortfolioEvaluationResult:
     """
     Construct a realistic synthetic live match (`GOAL_1_INSTANT`) triggering
-    `LIVE_S06[LIVE_M07_TIER_5_7 + LIVE_M06_WEEKEND]` (`💎 LIVE ULTRA-SNIPER [OPSI D & B]`)
-    for `--send-test-live` CLI verification.
+    `LIVE_M02` for `--send-test-live` CLI verification.
     """
     sample_match: Dict[str, Any] = {
         "const_id": 999000202,
-        "league_name": "Premier League (Simulasi Uji Live)",
-        "country_name": "England",
-        "home_team": "Brighton & Hove Albion",
-        "away_team": "Arsenal FC",
-        "kickoff_ts": "2026-11-29T13:00:00+00:00",
-        "events_count": 1240,
+        "league_name": "Primera Division",
+        "country_name": "Bolivia",
+        "home_team": "Nacional Potosi",
+        "away_team": "San Antonio Bulo Bulo",
+        "kickoff_ts": "2026-12-07T23:00:00+00:00",
+        "events_count": 980,
     }
     sample_snapshots: List[Dict[str, Any]] = [
         {
             "const_id": 999000202,
             "checkpoint_tag": "PRE_10M",
             "phase": "pre_match",
-            "captured_at": "2026-11-29T12:50:00+00:00",
+            "captured_at": "2026-12-07T22:50:00+00:00",
             "market_source": "std_hdp",
-            "handicap_line": 0.50,
+            "handicap_line": -0.50,
             "odds_home": 1.88,
             "odds_away": 1.92,
             "odds_diff": 0.04,
@@ -1493,34 +1321,25 @@ def build_sample_test_live_portfolio_result() -> LivePortfolioEvaluationResult:
             "const_id": 999000202,
             "checkpoint_tag": LIVE_ALERT_CHECKPOINT_G1,
             "phase": "live",
-            "captured_at": "2026-11-29T13:29:00+00:00",
-            "match_minute": 29,
+            "captured_at": "2026-12-07T23:49:00+00:00",
+            "match_minute": 49,
             "score_home": 0,
             "score_away": 1,
             "market_source": "asian_hdp",
             "handicap_line": 1.25,
-            "odds_home": 1.91,
-            "odds_away": 1.87,
-            "odds_diff": 0.04,
-            "margin_pct": 5.83,
+            "odds_home": 1.90,
+            "odds_away": 1.88,
+            "odds_diff": 0.02,
+            "margin_pct": 5.82,
             "is_main_balanced": True,
             "market_balance_label": "balanced",
         },
     ]
-    sample_state: Dict[str, Any] = {
-        "prematch_alert_evaluated": True,
-        "prematch_alert_decision": "SINGLE_SIGNAL",
-        "prematch_alert_rules": ["V3_OVR_E5"],
-        "prematch_alert_side": "home",
-        "prematch_line_at_trigger_home": 0.50,
-        "prematch_odds_at_trigger": 1.72,
-    }
     return evaluate_live_alert_portfolio(
         match=sample_match,
         checkpoint_tag=LIVE_ALERT_CHECKPOINT_G1,
         snapshots=sample_snapshots,
         mode=LIVE_MODE_OPSI_B_AND_D,
-        tracking_state=sample_state,
     )
 
 
@@ -1716,7 +1535,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.send_test or (args.preview_only and not args.send_test_live):
         exit_code = _run_send_test_cli(
-            notifier, preview_only=bool(args.preview_only and not args.send_test)
+            notifier, preview_only=bool(args.preview_only)
         )
         if exit_code != 0:
             return exit_code

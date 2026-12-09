@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from src.notifications.telegram_notifier import (
         MAX_TELEGRAM_HTML_LENGTH,
+        TELEGRAM_CARD_BORDER,
         TelegramChatCandidate,
         TelegramNotifier,
         TelegramSendResult,
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "MAX_TELEGRAM_HTML_LENGTH",
+    "TELEGRAM_CARD_BORDER",
     "TelegramChatCandidate",
     "TelegramNotifier",
     "TelegramSendResult",
