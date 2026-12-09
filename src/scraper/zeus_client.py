@@ -341,7 +341,7 @@ class ZeusClient:
                 err_body = exc.read().decode("utf-8", errors="replace")
             finally:
                 exc.close()
-            if exc.code in (401, 403) or "UNAUTHENTICATED" in err_body.upper():
+            if exc.code == 401 or "UNAUTHENTICATED" in err_body.upper():
                 raise ZeusUnauthenticatedError(
                     redact_zeus_token(f"Zeus HTTP {exc.code}: {err_body[:200]}", token)
                 ) from exc
@@ -595,7 +595,7 @@ class ZeusClient:
                 auth_hdr,
                 sid,
             )
-            if exc.code in (401, 403):
+            if exc.code == 401 or "UNAUTHENTICATED" in err_body.upper():
                 raise ZeusUnauthenticatedError(safe_err) from exc
             raise RuntimeError(safe_err) from exc
         except Exception as exc:

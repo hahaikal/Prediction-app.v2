@@ -907,6 +907,97 @@ class TestZeusCrossBookmakerIntegration(unittest.TestCase):
             self.assertNotIn(hb_auth, str(ctx.exception))
             self.assertNotIn(hb_sid, str(ctx.exception))
 
+    def test_08_http_403_geo_block_is_transient_not_unauthenticated(self) -> None:
+        """Verify HTTP 403 HTML geo/WAF block raises RuntimeError (not ZeusUnauthenticatedError) and heartbeat recovers automatically."""
+        hb_auth = "Bearer SECRET_JWT_FOR_403"
+        hb_sid = "03eaa0aa-d7fc-47bb-8c4a-714f5ce7b1ee"
+        fresh_tok = "RECOVERED_ZEUS_TOKEN_AFTER_403=="
+        html_403 = (
+            f"<html><head><title>403 Forbidden</title></head><body>nginx {hb_auth} {hb_sid}</body></html>"
+        ).encode("utf-8")
+
+        cfg = AppConfig(
+            zeus_enabled=True,
+            zeus_token="OLD_TOK",
+            zeus_heartbeat_auth_header=hb_auth,
+            zeus_heartbeat_sid=hb_sid,
+            zeus_heartbeat_interval_sec=30.0,
+            zeus_token_refresh_interval_sec=60.0,
+        )
+
+        def always_403(req: Any, timeout: float = 12.0) -> Any:
+            _ = timeout
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", None, BytesIO(html_403))  # type: ignore[arg-type]
+
+        client_403 = ZeusClient(cfg, urlopen_fn=always_403)
+        with self.assertRaises(RuntimeError) as hb_ctx:
+            asyncio.run(client_403.send_heartbeat())
+        self.assertNotIsInstance(hb_ctx.exception, ZeusUnauthenticatedError)
+        self.assertNotIn(hb_auth, str(hb_ctx.exception))
+        self.assertNotIn(hb_sid, str(hb_ctx.exception))
+
+        with self.assertRaises(RuntimeError) as ref_ctx:
+            asyncio.run(client_403.refresh_odds_token(force=True))
+        self.assertNotIsInstance(ref_ctx.exception, ZeusUnauthenticatedError)
+        self.assertNotIn(hb_auth, str(ref_ctx.exception))
+        self.assertNotIn(hb_sid, str(ref_ctx.exception))
+
+        with self.assertRaises(RuntimeError) as gql_ctx:
+            asyncio.run(client_403.get_catalog(is_live=True))
+        self.assertNotIsInstance(gql_ctx.exception, ZeusUnauthenticatedError)
+        self.assertNotIn("OLD_TOK", str(gql_ctx.exception))
+
+        # Verify `_run_zeus_heartbeat_loop` retries after HTTP 403 without pausing permanently
+        hb_calls = 0
+        refresh_calls = 0
+        done_evt = asyncio.Event()
+
+        def recover_after_403(req: Any, timeout: float = 12.0) -> Any:
+            _ = timeout
+            nonlocal hb_calls, refresh_calls
+            if "heartbeat" in req.full_url:
+                hb_calls += 1
+                if hb_calls == 1:
+                    raise urllib.error.HTTPError(
+                        req.full_url, 403, "Forbidden", None, BytesIO(html_403)  # type: ignore[arg-type]
+                    )
+                return _MockHTTPResponse({"errorCode": 0, "result": True})
+            refresh_calls += 1
+            done_evt.set()
+            return _MockHTTPResponse({"errorCode": 0, "message": "Success", "result": fresh_tok})
+
+        worker = CheckpointTrackerWorker(
+            config=cfg,
+            session=_StubOneXBetSession({}),  # type: ignore[arg-type]
+            repository=InMemoryRepository(),
+            notifier=TelegramNotifier.from_config(cfg),
+            zeus_client=ZeusClient(cfg, urlopen_fn=recover_after_403),
+        )
+
+        real_sleep = asyncio.sleep
+
+        async def _fast_sleep(_sec: float) -> None:
+            await real_sleep(0)
+
+        async def _run_recovery() -> None:
+            with patch("src.workers.checkpoint_tracker.asyncio.sleep", side_effect=_fast_sleep):
+                task = asyncio.create_task(worker._run_zeus_heartbeat_loop())
+                await asyncio.wait_for(done_evt.wait(), timeout=2.0)
+                for _ in range(50):
+                    if worker.zeus_client is not None and worker.zeus_client.config.zeus_token == fresh_tok:
+                        break
+                    await real_sleep(0.01)
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+        asyncio.run(_run_recovery())
+        self.assertGreaterEqual(hb_calls, 2)
+        self.assertEqual(refresh_calls, 1)
+        self.assertEqual(worker.zeus_client.config.zeus_token, fresh_tok)
+
 
 if __name__ == "__main__":
     unittest.main()
