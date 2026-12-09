@@ -1755,3 +1755,70 @@ Misalkan pada handicap $L$ yang persis sama (*prioritas utama garis balanced 1xB
 
 ### 17.3 Mandat Tahap 2 (`quant-modeler`)
 Jalankan simulasi Python di terminal (`scratch/sim_odds_diff_patterns_v1.py`) untuk mengevaluasi Pre-Match (*deduped* & *pooled* + per checkpoint), Live, dan Gabungan Keseluruhan Laga di kedua tempat eksekusi (`exec_1xbet` dan `exec_zeus`), menentukan rentang selisih odds dengan edge tertinggi beserta syarat keandalan sampel (`n_dec >= 15` vs `< 15`), dan menulis hasilnya ke `pipeline_state/02_model_matematika.md` §16.
+
+
+---
+
+## 18. Kontrak Arsitektur 6 Modul Tunggal (Top-3 Pre-Match + Top-3 Live) + 6 Modul Double Support (`1xBet + Zeus`) & Format Telegram Ringkas (`data-analyst`)
+
+*(Tahap 1 disusun pada 2026-12-08 berdasarkan leaderboard bersih v5 `quant_v5_regime_and_shift_results.json`, hasil cross-bookmaker `quant_zeus_crossbook_v1_results.json`, serta pola selisih poin `quant_odds_diff_patterns_v1_results.json`.)*
+
+### 18.1 Daftar 6 Modul Analisa Tunggal (`1xBet ONLY` — Berjalan Penuh Tanpa Zeus)
+
+1. **Top 3 Pre-Match (`PRE_10M`, syarat wajib `PRE_5H`, `PRE_1H`, `PRE_10M`, `is_comparable_3pt`, non-DNB):**
+   - **`V3_OVR_E6`** *(Overall — #1 EffWR `67.42%` & #1 Potential `65.28`, Pure New OOS `63.16%`)*: `movement_group_5h_1h in {'giving_drop', 'receiving_drop'}` AND `dropped_side_5h_1h == 'away'` AND `delta_opp_rise_seg1 in (0.12, 0.18]` $\implies$ FOLLOW `away`.
+   - **`V3_WK_E1`** *(Weekend — #2 Potential `63.28`, Pure New OOS `61.43%`, DB `61.43%`)*: `day_type == 'weekend'` AND `movement_group_5h_1h == 'receiving_drop'` AND `delta_5h_1h in [0.12, 0.18]` $\implies$ FOLLOW `dropped_side_5h_1h`.
+   - **`V3_WK_E2`** *(Weekend — #3 EffWR `63.10%` & #1 di rezim `<= +0.50`)*: `day_type == 'weekend'` AND `movement_group_1h_10m == 'giving_drop'` AND `abs(main_line_shift_1h_10m) > 0` AND `delta_1h_10m in (0.12, 0.18]` $\implies$ FOLLOW `dropped_side_1h_10m`.
+   *(Aturan lama `V3_OVR_E5` [OOS `44.29%`] dan `SNIPER_TB02_TB01` [OOS `37.50%`] dipensiunkan dari portofolio aktif Telegram.)*
+
+2. **Top 3 Live (3 Checkpoint Terpisah — Nol Konflik Intra-Checkpoint):**
+   - **`LIVE_E02`** *(`GOAL_2_PLUS_10` — #1 Potential `67.71`, ALL `65.66%` `n=83`, Pure New OOS **`66.18%`**, `HUMAN_STABLE`)*: segmen `GOAL_2_INSTANT -> GOAL_2_PLUS_10` `is_comparable`, `score_unchanged`, `GOAL_2_INSTANT` `score_synced`, dan `classify_segment_rom_movement_group == 'rom_giving_drop'` $\implies$ FOLLOW `dropped_side` di `ref_handicap_line`. *(Tidak memerlukan `PRE_10M`.)*
+   - **`LIVE_M02`** *(`GOAL_1_INSTANT` — #2 Potential `62.91`, ALL `64.91%` `n=57`, Pure New OOS **`60.34%`**, DB `61.36%`)*: `GOAL_1_INSTANT` `score_synced`, `minute >= 16`, `live_margin_tier in {'std_live_5_6', 'elevated_6_7'}`, `abs(line_dislocation_home) >= 0.30`, `fade_side == trailing_side` $\implies$ FOLLOW `fade_side`. *(Memerlukan `PRE_10M`.)*
+   - **`LIVE_E04`** *(`LIVE_M50` — #3 EffWR `67.14%` `n=35`, ROI `+35.98%`, Pure New OOS **`64.71%`**, `HUMAN_STABLE`)*: segmen `LIVE_HT -> LIVE_M50` `is_comparable`, `score_unchanged`, `classify_segment_rom_movement_group == 'rom_receiving_drop'`, dan `delta_drop in (0.12, 0.15]` $\implies$ FOLLOW `dropped_side` di `ref_handicap_line`. *(Tidak memerlukan `PRE_10M`.)*
+   *(Aturan lama `LIVE_S06` [OOS `47.30%`] dan `LIVE_M03` [OOS `50.00%`] dipensiunkan dari portofolio aktif Telegram.)*
+
+### 18.2 Daftar 6 Modul Double Support (`1xBet + Zeus` — Terpisah & Opsional)
+
+Setiap modul tunggal di atas memiliki modul pendamping independen di `src/rules/zeus_support_rules.py`:
+- Pre-Match: `V3_OVR_E6_ZEUS`, `V3_WK_E1_ZEUS`, `V3_WK_E2_ZEUS`
+- Live: `LIVE_E02_ZEUS`, `LIVE_M02_ZEUS`, `LIVE_E04_ZEUS`
+
+**Kontrak Pemisahan & Isolasi:**
+1. **Zero-Coupling Saat Zeus Mati:** Jika `zeus_snapshots` kosong, `ZEUS_TOKEN` putus, atau `score_synced == False`, 6 modul `*_ZEUS` diam secara senyap (`0` error) dan 6 modul tunggal `1xBet` tetap berjalan serta mengirim sinyal berlabel **`TUNGGAL (1xBET)`**.
+2. **Kriteria Konfirmasi Zeus (berdasarkan temuan QA §15 & §16):**
+   - *Pre-Match (`PRE_10M`, opsional `PRE_1H`/`PRE_30M`):* terkonfirmasi bila minimal satu syarat valid searah `predicted_side`:
+     - `CB_PROB_FOLLOW_ZEUS_SAMELINE_GE15PP` (voor sama, `prob_novig_zeus` unggul $\ge 1{,}5\text{pp}$),
+     - `CB_LINE_FADE_ZEUS` (voor utama berbeda, garis 1xBet memihak `predicted_side`),
+     - `ODDS_DIFF_ABS_2_TO_5_HIGHER` (pada `is_1x_main`, $2{,}0 \le |S_{HA}| < 5{,}0$ dan `higher_diff_side == predicted_side`),
+     - `CB_MOVE_ZEUS_LEADS_FOLLOW_GE15PP` (segmen `PRE_1H/30M -> PRE_10M`, Zeus bergerak duluan unggul $\ge 1{,}5\text{pp}$ searah `predicted_side`).
+   - *Live (`GOAL_1_INSTANT`, `GOAL_2_PLUS_10`, `LIVE_M50`):* terkonfirmasi bila minimal satu syarat valid searah `predicted_side`:
+     - `CB_MOVE_ZEUS_LEADS_FOLLOW_GE10PP` (segmen `from_tag -> to_tag` skor tetap, Zeus bergerak duluan unggul $\ge 1{,}0\text{pp}$ searah `predicted_side`),
+     - `ODDS_DIFF_ABS_2_TO_5_HIGHER` (pada `is_1x_main`, $2{,}0 \le |S_{HA}| < 5{,}0$ dan `higher_diff_side == predicted_side`),
+     - `CB_PROB_FADE_ZEUS_GE10PP` (selisih statis $|\Delta P| \ge 1{,}0\text{pp}$ di mana sisi `fade_zeus == predicted_side`),
+     - `CB_LINE_SHIFT_ZEUS_FIRST_FOLLOW` (`zeus_main_shift != 0` & `ox_main_shift == 0` searah `predicted_side`).
+3. **Audit DB Terpisah & Kartu Telegram Tanpa Spam:** Setiap baris tunggal (`V3_OVR_E6`, `LIVE_E02`, dst.) dan setiap baris double support (`V3_OVR_E6_ZEUS`, `LIVE_E02_ZEUS`, dst.) dicatat sebagai baris terpisah di `rule_evaluations` (`analysis_mode = 'SINGLE_1XBET'` vs `'DOUBLE_SUPPORT_1XBET_ZEUS'`), sedangkan pengiriman Telegram diringkas menjadi 1 kartu bersih dengan label **`TUNGGAL (1xBET)`** atau **`DOUBLE SUPPORT (1xBET + ZEUS)`**.
+
+### 18.3 Spesifikasi Format Pesan Telegram Baru
+- Border atas & bawah: `++++++++++++++++++++++++++++++++++++++++++++++++++`
+- Header: `🔴 LIVE` (Live) atau `⚽ PRE-MATCH` (Pre-Match)
+- Baris `Tier:` mencantumkan tier + label mode (`TUNGGAL (1xBET)` / `DOUBLE SUPPORT (1xBET + ZEUS)`).
+- Identitas laga ringkas: `Liga`, `Laga`, `Status Live` *(khusus Live)*, `Kickoff` (`YYYY-MM-DD HH:MM WIB`).
+- Baris `Pilihan: FOLLOW <Tim> (<±HDP>) @ <odds:.3f> (<CHECKPOINT>)`.
+- Blok `🛡️ Pagar Harga Eksekusi / Rule`: pagar harga eksekusi + ringkasan rule aktif (+ rincian konfirmasi Zeus & odds Zeus bila Double Support).
+- Blok `📊 Ref Historis (...)` + baris `   ↳ ...`: metrik Clean v5 (`ALL N=2.838` PM / `ALL N=2.593` Live, EffWR, `n`, ROI, 95% CI, Holdout/Pure New OOS, & rezim `<= +0.50` / `>= +0.75`).
+
+### 18.4 Mandat Tahap 2 (`quant-modeler`)
+Jalankan simulasi Python di terminal (`scratch/sim_top6_and_zeus_support_v1.py`) untuk menguji performa portofolio 3 modul Pre-Match baru (`N=2.838`), 3 modul Live baru (`N=2.593`), matriks konflik/konfluensi, benchmark tepat untuk footer Telegram, dan kalibrasi empiris lapisan `Zeus Support` pada dataset `141` laga Zeus+1xBet, lalu simpan ke `pipeline_state/02_model_matematika.md` §17.
+
+### 18.5 Revisi Kontrak Zeus Support v2 (`REFINED_PM` & `REFINED_LV`)
+- **Pre-Match (`PRE_10M`, 3 Kriteria Terkalibrasi):**
+  1. `RENTANG_EMAS_ODDS_DIFF_2_TO_5_HIGHER` (sebelumnya `ODDS_DIFF_ABS_2_TO_5_HIGHER`): pada `is_1x_main`, $|S_{HA}| \in [2, 5)$ poin dan `higher_diff_side == predicted_side`.
+  2. `BIG_MED_PROB_FOLLOW_ZEUS_SAMELINE_GE15PP`: hanya pada `tournament_size in {'Big', 'Medium'}`, voor sama, $|\Delta P| \ge 1{,}5\text{pp}$ searah `predicted_side` (*Small leagues dikecualikan*).
+  3. `CB_LINE_FADE_ZEUS`: voor utama berbeda, fade Zeus searah `predicted_side`.
+  *(Menghapus `CB_MOVE_ZEUS_LEADS_FOLLOW_GE15PP` di ujung `PRE_10M` yang terbukti negatif `-4.45%` ROI.)*
+- **Live (`GOAL_2_PLUS_10`, `GOAL_1_INSTANT`, `LIVE_M50`, 5 Kriteria Terkalibrasi):**
+  1. `RENTANG_EMAS_ODDS_DIFF_2_TO_5_HIGHER`: pada `is_1x_main`, $|S_{HA}| \in [2, 5)$ poin dan `higher_diff_side == predicted_side`.
+  2. `BIG_LEAGUE_PROB_FOLLOW_ZEUS_GE15PP`: hanya pada `tournament_size == 'Big'`, $|\Delta P| \ge 1{,}5\text{pp}$, **FOLLOW** arah probabilitas Zeus searah `predicted_side`.
+  3. `CB_LINE_FOLLOW_ZEUS_GE075`: voor utama berbeda dan `picked_side_handicap >= +0.75`, **FOLLOW** kecondongan voor Zeus searah `predicted_side`.
+  4. `CB_MOVE_ZEUS_LEADS_FOLLOW_GE10PP` & `CB_LINE_SHIFT_ZEUS_FIRST_FOLLOW` pada segmen skor tetap (`score_unchanged == True`).
+  *(Menghapus total `CB_PROB_FADE_ZEUS_GE10PP` yang terbukti tidak selektif `466/515` baris dan ber-ROI negatif `-3.99%`.)*

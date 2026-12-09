@@ -1,0 +1,1170 @@
+{
+  "schema_version": "quant_top6_and_zeus_support_v1",
+  "generated_at_utc": "2026-12-08T05:27:42.761375+00:00",
+  "top3_prematch": {
+    "n_matches_v5": 2838,
+    "decisions": {
+      "NO_SIGNAL": 2278,
+      "SINGLE_SIGNAL": 115,
+      "SAME_SIDE_CONFLUENCE": 28,
+      "OPPOSITE_SIDE_CONFLICT": 2
+    },
+    "multi_rule_breakdown": {
+      "CONF:V3_OVR_E6 + V3_WK_E1": 28,
+      "V3_WK_E1 + V3_WK_E2": 1,
+      "V3_OVR_E6 + V3_WK_E1 + V3_WK_E2": 1
+    },
+    "rules": {
+      "V3_OVR_E6": {
+        "all_regimes": {
+          "all": {
+            "n_total": 71,
+            "n_decided": 66,
+            "w": 42,
+            "hw": 5,
+            "p": 5,
+            "hl": 2,
+            "l": 17,
+            "eff_wins": 44.5,
+            "eff_wr_pct": 67.42,
+            "eff_ci95_pct": [
+              55.43,
+              77.5
+            ],
+            "profit_units": 14.5135,
+            "roi_pct": 20.44,
+            "avg_odds": 1.729,
+            "brier_dec": 0.235,
+            "low_sample_warning": false
+          },
+          "le_plus_050": {
+            "n_total": 36,
+            "n_decided": 33,
+            "w": 17,
+            "hw": 5,
+            "p": 3,
+            "hl": 0,
+            "l": 11,
+            "eff_wins": 19.5,
+            "eff_wr_pct": 59.09,
+            "eff_ci95_pct": [
+              42.24,
+              74.05
+            ],
+            "profit_units": 2.9815,
+            "roi_pct": 8.28,
+            "avg_odds": 1.7149,
+            "brier_dec": 0.2394,
+            "low_sample_warning": false
+          },
+          "ge_plus_075": {
+            "n_total": 35,
+            "n_decided": 33,
+            "w": 25,
+            "hw": 0,
+            "p": 2,
+            "hl": 2,
+            "l": 6,
+            "eff_wins": 25.0,
+            "eff_wr_pct": 75.76,
+            "eff_ci95_pct": [
+              58.98,
+              87.17
+            ],
+            "profit_units": 11.532,
+            "roi_pct": 32.95,
+            "avg_odds": 1.7435,
+            "brier_dec": 0.2308,
+            "low_sample_warning": false
+          },
+          "mece_invariant_ok": true
+        },
+        "discovery_v1_v3": {
+          "n_total": 27,
+          "n_decided": 23,
+          "w": 15,
+          "hw": 3,
+          "p": 4,
+          "hl": 1,
+          "l": 4,
+          "eff_wins": 16.5,
+          "eff_wr_pct": 71.74,
+          "eff_ci95_pct": [
+            51.31,
+            85.94
+          ],
+          "profit_units": 7.3835,
+          "roi_pct": 27.35,
+          "avg_odds": 1.7221,
+          "brier_dec": 0.225,
+          "low_sample_warning": true
+        },
+        "holdout_oos_v4_plus": {
+          "n_total": 44,
+          "n_decided": 43,
+          "w": 27,
+          "hw": 2,
+          "p": 1,
+          "hl": 1,
+          "l": 13,
+          "eff_wins": 28.0,
+          "eff_wr_pct": 65.12,
+          "eff_ci95_pct": [
+            50.17,
+            77.58
+          ],
+          "profit_units": 7.13,
+          "roi_pct": 16.2,
+          "avg_odds": 1.7333,
+          "brier_dec": 0.24,
+          "low_sample_warning": false
+        },
+        "pure_post_v4_oos": {
+          "n_total": 39,
+          "n_decided": 38,
+          "w": 23,
+          "hw": 2,
+          "p": 1,
+          "hl": 1,
+          "l": 12,
+          "eff_wins": 24.0,
+          "eff_wr_pct": 63.16,
+          "eff_ci95_pct": [
+            47.28,
+            76.62
+          ],
+          "profit_units": 5.444,
+          "roi_pct": 13.96,
+          "avg_odds": 1.7414,
+          "brier_dec": 0.2429,
+          "low_sample_warning": false
+        }
+      },
+      "V3_WK_E1": {
+        "all_regimes": {
+          "all": {
+            "n_total": 59,
+            "n_decided": 56,
+            "w": 34,
+            "hw": 2,
+            "p": 3,
+            "hl": 2,
+            "l": 18,
+            "eff_wins": 35.0,
+            "eff_wr_pct": 62.5,
+            "eff_ci95_pct": [
+              49.41,
+              73.99
+            ],
+            "profit_units": 5.787,
+            "roi_pct": 9.81,
+            "avg_odds": 1.7114,
+            "brier_dec": 0.2373,
+            "low_sample_warning": false
+          },
+          "le_plus_050": {
+            "n_total": 23,
+            "n_decided": 23,
+            "w": 12,
+            "hw": 2,
+            "p": 0,
+            "hl": 0,
+            "l": 9,
+            "eff_wins": 13.0,
+            "eff_wr_pct": 56.52,
+            "eff_ci95_pct": [
+              36.81,
+              74.37
+            ],
+            "profit_units": -0.272,
+            "roi_pct": -1.18,
+            "avg_odds": 1.679,
+            "brier_dec": 0.238,
+            "low_sample_warning": true
+          },
+          "ge_plus_075": {
+            "n_total": 36,
+            "n_decided": 33,
+            "w": 22,
+            "hw": 0,
+            "p": 3,
+            "hl": 2,
+            "l": 9,
+            "eff_wins": 22.0,
+            "eff_wr_pct": 66.67,
+            "eff_ci95_pct": [
+              49.61,
+              80.25
+            ],
+            "profit_units": 6.059,
+            "roi_pct": 16.83,
+            "avg_odds": 1.7321,
+            "brier_dec": 0.2369,
+            "low_sample_warning": false
+          },
+          "mece_invariant_ok": true
+        },
+        "discovery_v1_v3": {
+          "n_total": 19,
+          "n_decided": 17,
+          "w": 13,
+          "hw": 0,
+          "p": 2,
+          "hl": 0,
+          "l": 4,
+          "eff_wins": 13.0,
+          "eff_wr_pct": 76.47,
+          "eff_ci95_pct": [
+            52.74,
+            90.44
+          ],
+          "profit_units": 5.271,
+          "roi_pct": 27.74,
+          "avg_odds": 1.7143,
+          "brier_dec": 0.2279,
+          "low_sample_warning": true
+        },
+        "holdout_oos_v4_plus": {
+          "n_total": 40,
+          "n_decided": 39,
+          "w": 21,
+          "hw": 2,
+          "p": 1,
+          "hl": 2,
+          "l": 14,
+          "eff_wins": 22.0,
+          "eff_wr_pct": 56.41,
+          "eff_ci95_pct": [
+            40.98,
+            70.7
+          ],
+          "profit_units": 0.516,
+          "roi_pct": 1.29,
+          "avg_odds": 1.71,
+          "brier_dec": 0.2417,
+          "low_sample_warning": false
+        },
+        "pure_post_v4_oos": {
+          "n_total": 35,
+          "n_decided": 35,
+          "w": 21,
+          "hw": 1,
+          "p": 0,
+          "hl": 1,
+          "l": 12,
+          "eff_wins": 21.5,
+          "eff_wr_pct": 61.43,
+          "eff_ci95_pct": [
+            44.95,
+            75.65
+          ],
+          "profit_units": 2.671,
+          "roi_pct": 7.63,
+          "avg_odds": 1.7146,
+          "brier_dec": 0.2376,
+          "low_sample_warning": false
+        }
+      },
+      "V3_WK_E2": {
+        "all_regimes": {
+          "all": {
+            "n_total": 46,
+            "n_decided": 42,
+            "w": 24,
+            "hw": 5,
+            "p": 4,
+            "hl": 2,
+            "l": 11,
+            "eff_wins": 26.5,
+            "eff_wr_pct": 63.1,
+            "eff_ci95_pct": [
+              47.99,
+              76.01
+            ],
+            "profit_units": 5.9765,
+            "roi_pct": 12.99,
+            "avg_odds": 1.6821,
+            "brier_dec": 0.2341,
+            "low_sample_warning": false
+          },
+          "le_plus_050": {
+            "n_total": 46,
+            "n_decided": 42,
+            "w": 24,
+            "hw": 5,
+            "p": 4,
+            "hl": 2,
+            "l": 11,
+            "eff_wins": 26.5,
+            "eff_wr_pct": 63.1,
+            "eff_ci95_pct": [
+              47.99,
+              76.01
+            ],
+            "profit_units": 5.9765,
+            "roi_pct": 12.99,
+            "avg_odds": 1.6821,
+            "brier_dec": 0.2341,
+            "low_sample_warning": false
+          },
+          "ge_plus_075": {
+            "n_total": 0,
+            "n_decided": 0,
+            "w": 0,
+            "hw": 0,
+            "p": 0,
+            "hl": 0,
+            "l": 0,
+            "eff_wins": 0.0,
+            "eff_wr_pct": null,
+            "eff_ci95_pct": [
+              null,
+              null
+            ],
+            "profit_units": 0.0,
+            "roi_pct": null,
+            "avg_odds": null,
+            "brier_dec": null,
+            "low_sample_warning": true
+          },
+          "mece_invariant_ok": true
+        },
+        "discovery_v1_v3": {
+          "n_total": 22,
+          "n_decided": 20,
+          "w": 13,
+          "hw": 4,
+          "p": 2,
+          "hl": 0,
+          "l": 3,
+          "eff_wins": 15.0,
+          "eff_wr_pct": 75.0,
+          "eff_ci95_pct": [
+            53.13,
+            88.81
+          ],
+          "profit_units": 7.4425,
+          "roi_pct": 33.83,
+          "avg_odds": 1.6965,
+          "brier_dec": 0.2248,
+          "low_sample_warning": true
+        },
+        "holdout_oos_v4_plus": {
+          "n_total": 24,
+          "n_decided": 22,
+          "w": 11,
+          "hw": 1,
+          "p": 2,
+          "hl": 2,
+          "l": 8,
+          "eff_wins": 11.5,
+          "eff_wr_pct": 52.27,
+          "eff_ci95_pct": [
+            32.67,
+            71.2
+          ],
+          "profit_units": -1.466,
+          "roi_pct": -6.11,
+          "avg_odds": 1.6689,
+          "brier_dec": 0.2422,
+          "low_sample_warning": true
+        },
+        "pure_post_v4_oos": {
+          "n_total": 19,
+          "n_decided": 17,
+          "w": 8,
+          "hw": 1,
+          "p": 2,
+          "hl": 2,
+          "l": 6,
+          "eff_wins": 8.5,
+          "eff_wr_pct": 50.0,
+          "eff_ci95_pct": [
+            28.53,
+            71.47
+          ],
+          "profit_units": -1.37,
+          "roi_pct": -7.21,
+          "avg_odds": 1.6779,
+          "brier_dec": 0.2431,
+          "low_sample_warning": true
+        }
+      }
+    },
+    "confluence_same_side": {
+      "all_regimes": {
+        "all": {
+          "n_total": 28,
+          "n_decided": 27,
+          "w": 17,
+          "hw": 1,
+          "p": 1,
+          "hl": 0,
+          "l": 9,
+          "eff_wins": 17.5,
+          "eff_wr_pct": 64.81,
+          "eff_ci95_pct": [
+            46.02,
+            79.92
+          ],
+          "profit_units": 3.938,
+          "roi_pct": 14.06,
+          "avg_odds": 1.7356,
+          "brier_dec": 0.2395,
+          "low_sample_warning": true
+        },
+        "le_plus_050": {
+          "n_total": 8,
+          "n_decided": 8,
+          "w": 3,
+          "hw": 1,
+          "p": 0,
+          "hl": 0,
+          "l": 4,
+          "eff_wins": 3.5,
+          "eff_wr_pct": 43.75,
+          "eff_ci95_pct": [
+            17.45,
+            74.11
+          ],
+          "profit_units": -1.334,
+          "roi_pct": -16.68,
+          "avg_odds": 1.7126,
+          "brier_dec": 0.2595,
+          "low_sample_warning": true
+        },
+        "ge_plus_075": {
+          "n_total": 20,
+          "n_decided": 19,
+          "w": 14,
+          "hw": 0,
+          "p": 1,
+          "hl": 0,
+          "l": 5,
+          "eff_wins": 14.0,
+          "eff_wr_pct": 73.68,
+          "eff_ci95_pct": [
+            51.21,
+            88.19
+          ],
+          "profit_units": 5.272,
+          "roi_pct": 26.36,
+          "avg_odds": 1.7448,
+          "brier_dec": 0.2316,
+          "low_sample_warning": true
+        },
+        "mece_invariant_ok": true
+      },
+      "discovery_v1_v3": {
+        "n_total": 8,
+        "n_decided": 7,
+        "w": 7,
+        "hw": 0,
+        "p": 1,
+        "hl": 0,
+        "l": 0,
+        "eff_wins": 7.0,
+        "eff_wr_pct": 100.0,
+        "eff_ci95_pct": [
+          64.57,
+          100.0
+        ],
+        "profit_units": 5.11,
+        "roi_pct": 63.87,
+        "avg_odds": 1.7412,
+        "brier_dec": 0.2119,
+        "low_sample_warning": true
+      },
+      "holdout_oos_v4_plus": {
+        "n_total": 20,
+        "n_decided": 20,
+        "w": 10,
+        "hw": 1,
+        "p": 0,
+        "hl": 0,
+        "l": 9,
+        "eff_wins": 10.5,
+        "eff_wr_pct": 52.5,
+        "eff_ci95_pct": [
+          32.05,
+          72.15
+        ],
+        "profit_units": -1.172,
+        "roi_pct": -5.86,
+        "avg_odds": 1.7334,
+        "brier_dec": 0.2495,
+        "low_sample_warning": true
+      },
+      "pure_post_v4_oos": {
+        "n_total": 19,
+        "n_decided": 19,
+        "w": 10,
+        "hw": 1,
+        "p": 0,
+        "hl": 0,
+        "l": 8,
+        "eff_wins": 10.5,
+        "eff_wr_pct": 55.26,
+        "eff_ci95_pct": [
+          33.97,
+          74.79
+        ],
+        "profit_units": -0.172,
+        "roi_pct": -0.91,
+        "avg_odds": 1.737,
+        "brier_dec": 0.2465,
+        "low_sample_warning": true
+      }
+    },
+    "portfolio_non_conflict": {
+      "all_regimes": {
+        "all": {
+          "n_total": 143,
+          "n_decided": 132,
+          "w": 80,
+          "hw": 11,
+          "p": 11,
+          "hl": 6,
+          "l": 35,
+          "eff_wins": 85.5,
+          "eff_wr_pct": 64.77,
+          "eff_ci95_pct": [
+            56.31,
+            72.4
+          ],
+          "profit_units": 21.979,
+          "roi_pct": 15.37,
+          "avg_odds": 1.7025,
+          "brier_dec": 0.2345,
+          "low_sample_warning": false
+        },
+        "le_plus_050": {
+          "n_total": 94,
+          "n_decided": 87,
+          "w": 49,
+          "hw": 11,
+          "p": 7,
+          "hl": 2,
+          "l": 25,
+          "eff_wins": 54.5,
+          "eff_wr_pct": 62.64,
+          "eff_ci95_pct": [
+            52.15,
+            72.07
+          ],
+          "profit_units": 11.18,
+          "roi_pct": 11.89,
+          "avg_odds": 1.6862,
+          "brier_dec": 0.2342,
+          "low_sample_warning": false
+        },
+        "ge_plus_075": {
+          "n_total": 49,
+          "n_decided": 45,
+          "w": 31,
+          "hw": 0,
+          "p": 4,
+          "hl": 4,
+          "l": 10,
+          "eff_wins": 31.0,
+          "eff_wr_pct": 68.89,
+          "eff_ci95_pct": [
+            54.34,
+            80.47
+          ],
+          "profit_units": 10.799,
+          "roi_pct": 22.04,
+          "avg_odds": 1.7339,
+          "brier_dec": 0.2349,
+          "low_sample_warning": false
+        },
+        "mece_invariant_ok": true
+      },
+      "discovery_v1_v3": {
+        "n_total": 58,
+        "n_decided": 51,
+        "w": 33,
+        "hw": 7,
+        "p": 7,
+        "hl": 1,
+        "l": 10,
+        "eff_wins": 36.5,
+        "eff_wr_pct": 71.57,
+        "eff_ci95_pct": [
+          58.02,
+          82.09
+        ],
+        "profit_units": 15.147,
+        "roi_pct": 26.12,
+        "avg_odds": 1.704,
+        "brier_dec": 0.2266,
+        "low_sample_warning": false
+      },
+      "holdout_oos_v4_plus": {
+        "n_total": 85,
+        "n_decided": 81,
+        "w": 47,
+        "hw": 4,
+        "p": 4,
+        "hl": 5,
+        "l": 25,
+        "eff_wins": 49.0,
+        "eff_wr_pct": 60.49,
+        "eff_ci95_pct": [
+          49.61,
+          70.43
+        ],
+        "profit_units": 6.832,
+        "roi_pct": 8.04,
+        "avg_odds": 1.7016,
+        "brier_dec": 0.2393,
+        "low_sample_warning": false
+      },
+      "pure_post_v4_oos": {
+        "n_total": 71,
+        "n_decided": 68,
+        "w": 40,
+        "hw": 3,
+        "p": 3,
+        "hl": 4,
+        "l": 21,
+        "eff_wins": 41.5,
+        "eff_wr_pct": 61.03,
+        "eff_ci95_pct": [
+          49.15,
+          71.73
+        ],
+        "profit_units": 6.397,
+        "roi_pct": 9.01,
+        "avg_odds": 1.7096,
+        "brier_dec": 0.2397,
+        "low_sample_warning": false
+      }
+    }
+  },
+  "top3_live": {
+    "n_matches_v5": 2593,
+    "match_trigger_combinations": {
+      "LIVE_E02": 84,
+      "LIVE_E04": 33,
+      "LIVE_M02": 57,
+      "LIVE_E02 + LIVE_E04": 1,
+      "LIVE_E02 + LIVE_M02": 1,
+      "LIVE_M02 + LIVE_E04": 1
+    },
+    "rules": {
+      "LIVE_E02": {
+        "all_regimes": {
+          "all": {
+            "n_total": 86,
+            "n_decided": 83,
+            "w": 53,
+            "hw": 3,
+            "p": 3,
+            "hl": 15,
+            "l": 12,
+            "eff_wins": 54.5,
+            "eff_wr_pct": 65.66,
+            "eff_ci95_pct": [
+              54.96,
+              74.98
+            ],
+            "profit_units": 25.474,
+            "roi_pct": 29.62,
+            "avg_odds": 1.8952,
+            "brier_dec": 0.2366,
+            "low_sample_warning": false
+          },
+          "le_plus_050": {
+            "n_total": 73,
+            "n_decided": 70,
+            "w": 44,
+            "hw": 3,
+            "p": 3,
+            "hl": 11,
+            "l": 12,
+            "eff_wins": 45.5,
+            "eff_wr_pct": 65.0,
+            "eff_ci95_pct": [
+              53.31,
+              75.13
+            ],
+            "profit_units": 20.016,
+            "roi_pct": 27.42,
+            "avg_odds": 1.9004,
+            "brier_dec": 0.2373,
+            "low_sample_warning": false
+          },
+          "ge_plus_075": {
+            "n_total": 13,
+            "n_decided": 13,
+            "w": 9,
+            "hw": 0,
+            "p": 0,
+            "hl": 4,
+            "l": 0,
+            "eff_wins": 9.0,
+            "eff_wr_pct": 69.23,
+            "eff_ci95_pct": [
+              42.37,
+              87.32
+            ],
+            "profit_units": 5.458,
+            "roi_pct": 41.98,
+            "avg_odds": 1.8662,
+            "brier_dec": 0.2324,
+            "low_sample_warning": true
+          },
+          "mece_invariant_ok": true
+        },
+        "discovery": {
+          "n_total": 37,
+          "n_decided": 37,
+          "w": 24,
+          "hw": 1,
+          "p": 0,
+          "hl": 6,
+          "l": 6,
+          "eff_wins": 24.5,
+          "eff_wr_pct": 66.22,
+          "eff_ci95_pct": [
+            50.11,
+            79.28
+          ],
+          "profit_units": 10.1485,
+          "roi_pct": 27.43,
+          "avg_odds": 1.9543,
+          "brier_dec": 0.2225,
+          "low_sample_warning": false
+        },
+        "holdout_oos": {
+          "n_total": 49,
+          "n_decided": 46,
+          "w": 29,
+          "hw": 2,
+          "p": 3,
+          "hl": 9,
+          "l": 6,
+          "eff_wins": 30.0,
+          "eff_wr_pct": 65.22,
+          "eff_ci95_pct": [
+            50.77,
+            77.32
+          ],
+          "profit_units": 15.3255,
+          "roi_pct": 31.28,
+          "avg_odds": 1.8506,
+          "brier_dec": 0.2483,
+          "low_sample_warning": false
+        },
+        "pure_post_v3_oos": {
+          "n_total": 44,
+          "n_decided": 41,
+          "w": 27,
+          "hw": 1,
+          "p": 3,
+          "hl": 8,
+          "l": 5,
+          "eff_wins": 27.5,
+          "eff_wr_pct": 67.07,
+          "eff_ci95_pct": [
+            51.78,
+            79.44
+          ],
+          "profit_units": 14.4955,
+          "roi_pct": 32.94,
+          "avg_odds": 1.8517,
+          "brier_dec": 0.246,
+          "low_sample_warning": false
+        }
+      },
+      "LIVE_M02": {
+        "all_regimes": {
+          "all": {
+            "n_total": 59,
+            "n_decided": 57,
+            "w": 36,
+            "hw": 2,
+            "p": 2,
+            "hl": 2,
+            "l": 17,
+            "eff_wins": 37.0,
+            "eff_wr_pct": 64.91,
+            "eff_ci95_pct": [
+              51.94,
+              76.0
+            ],
+            "profit_units": 13.6935,
+            "roi_pct": 23.21,
+            "avg_odds": 1.8684,
+            "brier_dec": 0.2441,
+            "low_sample_warning": false
+          },
+          "le_plus_050": {
+            "n_total": 3,
+            "n_decided": 3,
+            "w": 3,
+            "hw": 0,
+            "p": 0,
+            "hl": 0,
+            "l": 0,
+            "eff_wins": 3.0,
+            "eff_wr_pct": 100.0,
+            "eff_ci95_pct": [
+              43.85,
+              100.0
+            ],
+            "profit_units": 2.539,
+            "roi_pct": 84.63,
+            "avg_odds": 1.8463,
+            "brier_dec": 0.2398,
+            "low_sample_warning": true
+          },
+          "ge_plus_075": {
+            "n_total": 56,
+            "n_decided": 54,
+            "w": 33,
+            "hw": 2,
+            "p": 2,
+            "hl": 2,
+            "l": 17,
+            "eff_wins": 34.0,
+            "eff_wr_pct": 62.96,
+            "eff_ci95_pct": [
+              49.63,
+              74.58
+            ],
+            "profit_units": 11.1545,
+            "roi_pct": 19.92,
+            "avg_odds": 1.8696,
+            "brier_dec": 0.2443,
+            "low_sample_warning": false
+          },
+          "mece_invariant_ok": true
+        },
+        "discovery": {
+          "n_total": 19,
+          "n_decided": 19,
+          "w": 13,
+          "hw": 0,
+          "p": 0,
+          "hl": 1,
+          "l": 5,
+          "eff_wins": 13.0,
+          "eff_wr_pct": 68.42,
+          "eff_ci95_pct": [
+            46.01,
+            84.64
+          ],
+          "profit_units": 5.211,
+          "roi_pct": 27.43,
+          "avg_odds": 1.8623,
+          "brier_dec": 0.236,
+          "low_sample_warning": true
+        },
+        "holdout_oos": {
+          "n_total": 40,
+          "n_decided": 38,
+          "w": 23,
+          "hw": 2,
+          "p": 2,
+          "hl": 1,
+          "l": 12,
+          "eff_wins": 24.0,
+          "eff_wr_pct": 63.16,
+          "eff_ci95_pct": [
+            47.28,
+            76.62
+          ],
+          "profit_units": 8.4825,
+          "roi_pct": 21.21,
+          "avg_odds": 1.8714,
+          "brier_dec": 0.2481,
+          "low_sample_warning": false
+        },
+        "pure_post_v3_oos": {
+          "n_total": 38,
+          "n_decided": 36,
+          "w": 21,
+          "hw": 2,
+          "p": 2,
+          "hl": 1,
+          "l": 12,
+          "eff_wins": 22.0,
+          "eff_wr_pct": 61.11,
+          "eff_ci95_pct": [
+            44.86,
+            75.22
+          ],
+          "profit_units": 6.6375,
+          "roi_pct": 17.47,
+          "avg_odds": 1.8687,
+          "brier_dec": 0.2475,
+          "low_sample_warning": false
+        }
+      },
+      "LIVE_E04": {
+        "all_regimes": {
+          "all": {
+            "n_total": 35,
+            "n_decided": 35,
+            "w": 20,
+            "hw": 7,
+            "p": 0,
+            "hl": 6,
+            "l": 2,
+            "eff_wins": 23.5,
+            "eff_wr_pct": 67.14,
+            "eff_ci95_pct": [
+              50.58,
+              80.32
+            ],
+            "profit_units": 12.5935,
+            "roi_pct": 35.98,
+            "avg_odds": 1.7383,
+            "brier_dec": 0.2269,
+            "low_sample_warning": false
+          },
+          "le_plus_050": {
+            "n_total": 12,
+            "n_decided": 12,
+            "w": 5,
+            "hw": 4,
+            "p": 0,
+            "hl": 1,
+            "l": 2,
+            "eff_wins": 7.0,
+            "eff_wr_pct": 58.33,
+            "eff_ci95_pct": [
+              31.95,
+              80.67
+            ],
+            "profit_units": 2.5265,
+            "roi_pct": 21.05,
+            "avg_odds": 1.7173,
+            "brier_dec": 0.2314,
+            "low_sample_warning": true
+          },
+          "ge_plus_075": {
+            "n_total": 23,
+            "n_decided": 23,
+            "w": 15,
+            "hw": 3,
+            "p": 0,
+            "hl": 5,
+            "l": 0,
+            "eff_wins": 16.5,
+            "eff_wr_pct": 71.74,
+            "eff_ci95_pct": [
+              51.31,
+              85.94
+            ],
+            "profit_units": 10.067,
+            "roi_pct": 43.77,
+            "avg_odds": 1.7493,
+            "brier_dec": 0.2246,
+            "low_sample_warning": true
+          },
+          "mece_invariant_ok": true
+        },
+        "discovery": {
+          "n_total": 14,
+          "n_decided": 14,
+          "w": 9,
+          "hw": 2,
+          "p": 0,
+          "hl": 2,
+          "l": 1,
+          "eff_wins": 10.0,
+          "eff_wr_pct": 71.43,
+          "eff_ci95_pct": [
+            45.35,
+            88.28
+          ],
+          "profit_units": 5.467,
+          "roi_pct": 39.05,
+          "avg_odds": 1.7456,
+          "brier_dec": 0.2252,
+          "low_sample_warning": true
+        },
+        "holdout_oos": {
+          "n_total": 21,
+          "n_decided": 21,
+          "w": 11,
+          "hw": 5,
+          "p": 0,
+          "hl": 4,
+          "l": 1,
+          "eff_wins": 13.5,
+          "eff_wr_pct": 64.29,
+          "eff_ci95_pct": [
+            43.11,
+            81.05
+          ],
+          "profit_units": 7.1265,
+          "roi_pct": 33.94,
+          "avg_odds": 1.7335,
+          "brier_dec": 0.2281,
+          "low_sample_warning": true
+        },
+        "pure_post_v3_oos": {
+          "n_total": 21,
+          "n_decided": 21,
+          "w": 11,
+          "hw": 5,
+          "p": 0,
+          "hl": 4,
+          "l": 1,
+          "eff_wins": 13.5,
+          "eff_wr_pct": 64.29,
+          "eff_ci95_pct": [
+            43.11,
+            81.05
+          ],
+          "profit_units": 7.1265,
+          "roi_pct": 33.94,
+          "avg_odds": 1.7335,
+          "brier_dec": 0.2281,
+          "low_sample_warning": true
+        }
+      }
+    },
+    "portfolio_combined_top3": {
+      "all_regimes": {
+        "all": {
+          "n_total": 180,
+          "n_decided": 175,
+          "w": 109,
+          "hw": 12,
+          "p": 5,
+          "hl": 23,
+          "l": 31,
+          "eff_wins": 115.0,
+          "eff_wr_pct": 65.71,
+          "eff_ci95_pct": [
+            58.41,
+            72.34
+          ],
+          "profit_units": 51.761,
+          "roi_pct": 28.76,
+          "avg_odds": 1.8559,
+          "brier_dec": 0.2374,
+          "low_sample_warning": false
+        },
+        "le_plus_050": {
+          "n_total": 88,
+          "n_decided": 85,
+          "w": 52,
+          "hw": 7,
+          "p": 3,
+          "hl": 12,
+          "l": 14,
+          "eff_wins": 55.5,
+          "eff_wr_pct": 65.29,
+          "eff_ci95_pct": [
+            54.71,
+            74.55
+          ],
+          "profit_units": 25.0815,
+          "roi_pct": 28.5,
+          "avg_odds": 1.8736,
+          "brier_dec": 0.2367,
+          "low_sample_warning": false
+        },
+        "ge_plus_075": {
+          "n_total": 92,
+          "n_decided": 90,
+          "w": 57,
+          "hw": 5,
+          "p": 2,
+          "hl": 11,
+          "l": 17,
+          "eff_wins": 59.5,
+          "eff_wr_pct": 66.11,
+          "eff_ci95_pct": [
+            55.85,
+            75.05
+          ],
+          "profit_units": 26.6795,
+          "roi_pct": 29.0,
+          "avg_odds": 1.8391,
+          "brier_dec": 0.2381,
+          "low_sample_warning": false
+        },
+        "mece_invariant_ok": true
+      },
+      "discovery": {
+        "n_total": 70,
+        "n_decided": 70,
+        "w": 46,
+        "hw": 3,
+        "p": 0,
+        "hl": 9,
+        "l": 12,
+        "eff_wins": 47.5,
+        "eff_wr_pct": 67.86,
+        "eff_ci95_pct": [
+          56.24,
+          77.62
+        ],
+        "profit_units": 20.8265,
+        "roi_pct": 29.75,
+        "avg_odds": 1.8876,
+        "brier_dec": 0.2269,
+        "low_sample_warning": false
+      },
+      "holdout_oos": {
+        "n_total": 110,
+        "n_decided": 105,
+        "w": 63,
+        "hw": 9,
+        "p": 5,
+        "hl": 14,
+        "l": 19,
+        "eff_wins": 67.5,
+        "eff_wr_pct": 64.29,
+        "eff_ci95_pct": [
+          54.77,
+          72.8
+        ],
+        "profit_units": 30.9345,
+        "roi_pct": 28.12,
+        "avg_odds": 1.8358,
+        "brier_dec": 0.2447,
+        "low_sample_warning": false
+      },
+      "pure_post_v3_oos": {
+        "n_total": 103,
+        "n_decided": 98,
+        "w": 59,
+        "hw": 8,
+        "p": 5,
+        "hl": 13,
+        "l": 18,
+        "eff_wins": 63.0,
+        "eff_wr_pct": 64.29,
+        "eff_ci95_pct": [
+          54.43,
+          73.07
+        ],
+        "profit_units": 28.2595,
+        "roi_pct": 27.44,
+        "avg_odds": 1.8339,
+        "brier_dec": 0.2432,
+        "low_sample_warning": false
+      }
+    }
+  },
+  "zeus_support_empirical_coverage": {
+    "crossbook_eligible_matches": 141,
+    "pm_pre10m_pairs": 92,
+    "pm_any_directional_zeus_confirm": 54,
+    "live_target_checkpoint_pairs": 138,
+    "live_confirmation_reason_hits": {
+      "CB_PROB_FADE_ZEUS_GE10PP": 89,
+      "ODDS_DIFF_ABS_2_TO_5_HIGHER": 32,
+      "CB_MOVE_ZEUS_LEADS_FOLLOW_GE10PP": 5,
+      "CB_LINE_SHIFT_ZEUS_FIRST_FOLLOW": 2
+    }
+  }
+}

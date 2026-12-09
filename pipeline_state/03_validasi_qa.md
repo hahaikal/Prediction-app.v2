@@ -1344,3 +1344,29 @@ Audit independen *offline* dijalankan langsung melalui `scratch/qa_v5_regime_and
 - **`STATUS: LOLOS`** — seluruh perhitungan kuadran, rentang spread, dan grid 2D bebas bug, bebas kebocoran data, dan terkonfirmasi konservasi AH.
 - **Catatan Kejujuran Statistik:** Pada populasi `141` laga awal (`Home baseline 37–39%` vs `Away baseline 53–57%`), hanya rentang gabungan `abs_2_to_5` (`comb_pooled`, `n_dec=142`, `58.45%`) yang menyentuh `LCB95 = 50.23%` (`p = 0.044`), sedangkan di `deduped 1-per-laga` Pre-Match (`n_dec = 22`) batas bawah Wilson masih `40.83%` dan robustness di `all_same_line` (baris non-balanced) melemah ke `50.00%`. Oleh karena itu sinyal tetap berlabel `CROSS_BOOK_LOW_SAMPLE_EXPLORATORY`.
 - **Mandat Tahap 4 (`python-programmer`):** Perluas `src/analysis/cross_bookmaker.py`, `src/analysis/__init__.py`, dan `tests/test_cross_bookmaker_analysis.py` untuk fitur analisis pola selisih poin odds berpatokan 1xBet secara *offline* tanpa menyentuh `src/rules/`.
+
+
+---
+
+## 17. Validasi QA 6+6 Modul Top-3 & Double Support Zeus (`backtester-qa`)
+
+*(Disusun berdasarkan eksekusi independen `scratch/qa_top6_and_zeus_support_v1.py` terhadap `pipeline_state/quant_top6_and_zeus_support_v1_results.json` dan `dataset_prematch_v5_clean.json` / `dataset_live_v5_clean.json`.)*
+
+### 17.1 Hasil Audit Independen
+1. **Konservasi MECE & Batas Numerik:** Seluruh `9` blok portofolio & modul lolos `ALL == <= +0.50 + >= +0.75` (`0` pelanggaran profit `±1e-3`, `0` NaN/Inf, Brier valid `in [0, 1]`).
+2. **Paritas Kelas Produksi (`Zero Train-Serve Skew`):** `RULE_2_WK_EARLY_UNDERDOG_RIDGE` (`n=59`) dan `RULE_3_WK_LATE_SHIFT_FAVORITE` (`n=46`) cocok 100% tanpa selisih 1 laga pun.
+3. **Konservasi Portofolio Pre-Match (`N=2.423` eligible):** `115 + 28 + 2 + 2.278 == 2.423`; portofolio non-konflik = `143` laga (`64.77% EffWR | +15.37% ROI`, `Pure New OOS = 61.03%`).
+4. **Isolasi Checkpoint Live (`3` Checkpoint Terpisah):** `LIVE_E02` (`GOAL_2_PLUS_10`), `LIVE_M02` (`GOAL_1_INSTANT`), dan `LIVE_E04` (`LIVE_M50`) beroperasi pada checkpoint terpisah sehingga **`0` konflik intra-checkpoint**; gabungan mencetak `180/175` (`65.71% EffWR | +28.76% ROI`, `Pure New OOS = 64.29%`).
+
+### 17.2 Status QA
+- **`STATUS: LOLOS`** — siap diimplementasikan di Tahap 4 (`python-programmer`):
+  1. `src/rules/prematch_alert_rules.py` (Top 3: `V3_OVR_E6`, `V3_WK_E1`, `V3_WK_E2` + dukungan attachment `zeus_support`),
+  2. `src/rules/live_alert_rules.py` (Top 3: `LIVE_E02`, `LIVE_M02`, `LIVE_E04` + dukungan attachment `zeus_support`),
+  3. `src/rules/zeus_support_rules.py` (`6` modul terpisah `*_ZEUS`, *graceful no-op* bila Zeus mati),
+  4. `src/notifications/telegram_notifier.py` (border `+++++...`, `🔴 LIVE` / `⚽ PRE-MATCH`, `Status Live` khusus Live, `TUNGGAL (1xBET)` vs `DOUBLE SUPPORT (1xBET + ZEUS)`),
+  5. `src/workers/checkpoint_tracker.py` (audit DB terpisah + hook per checkpoint).
+
+### 17.3 Audit QA Refinement Zeus Support v2 (`quant_zeus_support_v2_refinement.json`)
+- **`unsynced_rows_found = 0`**, tidak ada `NaN`/`Inf`, dan seluruh perhitungan profit terkonservasi eksak.
+- **Forensik Penolakan False Positive (`cid=397743116`, Liga `Big`, `LIVE_E02` Home `half_lose`):** Terverifikasi ditolak oleh `REFINED_LV` karena `CB_PROB_FADE_ZEUS_GE10PP` telah dihapus dan Zeus di laga tersebut justru memihak Away (`-1.52pp`).
+- **`STATUS: LOLOS`** — siap diperbarui di `src/rules/zeus_support_rules.py` (`1.1.0-zeus-refined`).

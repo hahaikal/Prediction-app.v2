@@ -3428,3 +3428,39 @@ Sebelum menyimpulkan kemenangan **Home** vs **Away** di kuadran mana pun, wajib 
      - Mengkonfirmasi intuisi contoh `+5 vs +3`: **`Home`** pada `+2 <= S_HA < +5` mendapat *excess lift* **`+12.3pp` hingga `+18.0pp` di atas baseline Home** (`55.56%` PM Pooled / `53.03%` Combined), sementara **`Away`** pada `-5 < S_HA <= -2` mencapai **`66.18%` PM Pooled / `63.16%` Combined (`+21.88%` ROI)**. Total **Combined Pooled (`n=142`) = `58.45%` (`+14.05%` 1X / `+17.33%` Z, `<=+0.50: 59.90%` `n=96`, `p=0.044`)**; **PM Dedup (`n=22`) = `61.36%` (`+13.92%`)**.
   2. **Peringatan Batas Atas (`|S_HA| >= 5`, terutama `[5, 10)`):** Saat selisih melewati `>= 5` poin (seperti `p5_to_p10` atau contoh `-7/+2` di `Q1_NEG_POS`), efektivitas sisi `HIGHER` memudar (`42.63%` Combined Pooled), dan di sisi `Away` lebih dominan (`55.09%`–`57.34%`) baik pada `m10_to_m5` maupun `p5_to_p10`.
 - **Mandat QA Tahap 3:** Verifikasi seluruh invarian MECE kuadran/rentang/grid, konservasi half-win/half-lose AH (`eff_wins_H + eff_wins_A + 0.5*(hw+hl) == n_decided`), re-settlement independen dari `dataset_crossbook_odds_diff_v1.json`, dan beri `STATUS: LOLOS` di `03_validasi_qa.md` §16 sebelum Stage 4 (`python-programmer`).
+
+
+---
+
+## 17. Pemodelan Portofolio 6 Modul Tunggal Top-3 + 6 Modul Double Support (`1xBet + Zeus`) (`quant-modeler`)
+
+*(Dihitung melalui `scratch/sim_top6_and_zeus_support_v1.py` terhadap `dataset_prematch_v5_clean.json` [`N=2.838`], `dataset_live_v5_clean.json` [`N=2.593`], serta `dataset_crossbook_odds_diff_v1.json` [`141` laga `Zeus + 1xBet`], tersimpan di `pipeline_state/quant_top6_and_zeus_support_v1_results.json`.)*
+
+### 17.1 Benchmark Resmi 6 Modul Tunggal (`SINGLE_1XBET`, Clean v5)
+
+| Fase | ID Modul (Checkpoint) | `ALL` (`N`/`dec` \| EffWR \| ROI \| 95% CI) | `Holdout OOS` \| `Pure New OOS` | `<= +0.50` \| `>= +0.75` |
+| :--- | :--- | :---: | :---: | :---: |
+| Pre-Match | **`V3_OVR_E6`** (`PRE_10M`) | `71`/`66` \| **`67.42%`** \| `+20.44%` \| `[55.43, 77.50]` | `65.12%` \| **`63.16%`** | `59.09%` (`33`) \| `75.76%` (`33`) |
+| Pre-Match | **`V3_WK_E1`** (`PRE_10M`) | `59`/`56` \| **`62.50%`** \| `+9.81%` \| `[49.41, 73.99]` | `56.41%` \| **`61.43%`** | `56.52%` (`23`) \| `66.67%` (`33`) |
+| Pre-Match | **`V3_WK_E2`** (`PRE_10M`) | `46`/`42` \| **`63.10%`** \| `+12.99%` \| `[47.99, 76.01]` | `52.27%` \| `50.00%` | **`63.10%`** (`42`) \| `—` (`0`) |
+| Pre-Match | **Portofolio Top-3 Non-Konflik** | `143`/`132` \| **`64.77%`** \| **`+15.37%`** \| `[56.31, 72.40]` | `58.90%` \| **`61.03%`** | `60.24%` (`83`) \| `72.45%` (`49`) |
+| Live | **`LIVE_E02`** (`GOAL_2_PLUS_10`) | `86`/`83` \| **`65.66%`** \| `+29.62%` \| `[54.96, 74.98]` | `65.22%` \| **`67.07%`** *(post-v1 `66.18%`)* | **`65.00%`** (`70`) \| `69.23%` (`13`) |
+| Live | **`LIVE_M02`** (`GOAL_1_INSTANT`) | `59`/`57` \| **`64.91%`** \| `+23.21%` \| `[51.94, 76.00]` | `63.16%` \| **`61.11%`** *(post-v1 `60.34%`)* | `100.0%` (`3`) \| `62.96%` (`54`) |
+| Live | **`LIVE_E04`** (`LIVE_M50`) | `35`/`35` \| **`67.14%`** \| `+35.98%` \| `[50.58, 80.32]` | `64.29%` \| **`64.29%`** *(post-v1 `64.71%`)* | `58.33%` (`12`) \| `71.74%` (`23`) |
+| Live | **Portofolio Gabungan Top-3 Live** | `180`/`175` \| **`65.71%`** \| **`+28.76%`** \| `[58.41, 72.34]` | `64.36%` \| **`64.29%`** | **`65.29%`** (`85`) \| **`66.11%`** (`90`) |
+
+*(Catatan Pre-Match: `115` single + `28` konfluensi searah `V3_OVR_E6 + V3_WK_E1`, hanya `2` konflik berlawanan arah yang ditekan; `LIVE` memiliki `0` konflik intra-checkpoint karena masing-masing beroperasi di `GOAL_2_PLUS_10`, `GOAL_1_INSTANT`, dan `LIVE_M50`.)*
+
+### 17.2 Kalibrasi Empiris 6 Modul Double Support (`1xBet + Zeus`)
+- Pada `141` laga `Zeus + 1xBet`: konfirmasi direksional Zeus muncul pada **`54/92`** pasangan `PRE_10M` (`58.7%` sebelum filter arah `predicted_side`) dan pada Live checkpoint target **`138`** pasangan (`CB_PROB_FADE_ZEUS_GE10PP: 89`, `ODDS_DIFF_ABS_2_TO_5_HIGHER: 32`, `CB_MOVE_ZEUS_LEADS_FOLLOW_GE10PP: 5`, `CB_LINE_SHIFT_ZEUS_FIRST_FOLLOW: 2`).
+- Karena tiap modul `*_ZEUS` bersarang *strict* di bawah pemicu sinyal `1xBet` terkalibrasi di atas (bukan memicu taruhan liar sendirian), ia berperan sebagai **lapisan konfirmasi kedua (`DOUBLE SUPPORT`)** yang berdiri terpisah dan aman dimatikan kapan saja saat token Zeus tidak aktif.
+
+### 17.3 Refinement Empiris Kriteria Zeus Support v2 (`quant_zeus_support_v2_refinement.json`)
+*(Dihitung ulang via `scratch/sim_zeus_support_v2_refinement.py` terhadap `141` laga `dataset_crossbook_odds_diff_v1.json`.)*
+
+| Cakupan Evaluasi | `OLD_4` (Sebelum Revisi) | `REFINED` (Sesudah Revisi) | Peningkatan Terukur |
+| :--- | :---: | :---: | :--- |
+| **Pre-Match `PRE_10M` (`N=92` pasang)** | `59`/`54` \| `54.63%` \| `+4.05%` (`+2.39u`) | `41`/`38` \| **`57.89%`** \| **`+11.29%`** (`+4.63u`) | `+3.26pp` EffWR, ROI naik **`+7.24pp`** |
+| **Live All Pooled (`515` pasang)** | `466`/`413` \| `52.30%` \| `+0.59%` (`+2.73u`) | `178`/`156` \| **`61.54%`** \| **`+15.34%`** (`+27.31u`) | `+9.24pp` EffWR, ROI naik **`+14.75pp`** |
+| **Live Dedup `1-per-laga` (`129` laga)** | `128`/`118` \| `56.78%` \| `+7.28%` (`+9.31u`) | `95`/`88` \| **`60.80%`** \| **`+14.05%`** (`+13.35u`) | `+4.02pp` EffWR, ROI naik **`+6.77pp`** |
+| **Live Checkpoint Target (`G1, G2+10, M50`)** | `123`/`106` \| `52.36%` \| `+0.42%` (`+0.52u`) | `52`/`42` \| **`58.33%`** \| **`+9.70%`** (`+5.04u`) | `+5.97pp` EffWR, ROI naik **`+9.28pp`** |
